@@ -1,0 +1,39 @@
+name = "lping-arena"
+account_id = "219c461ac92a7787231e227e02b4578e"
+main = "dist-worker/worker.js"
+compatibility_date = "2026-12-20"
+compatibility_flags = ["nodejs_compat"]
+
+routes = [
+  { pattern = "arena.lping.fun", custom_domain = true },
+]
+
+[assets]
+directory = "./dist-arena"
+binding = "ASSETS"
+html_handling = "none"
+not_found_handling = "none"
+run_worker_first = true
+
+[vars]
+VARIANT = "arena"
+SITE_URL = "https://arena.lping.fun"
+LP_ZAP_PROGRAM = "ETZVHjJsKTN6xdByfuEmaNmxmYDzpp8LmiTzpNqX4AnQ"
+ORCA_AUTHORITY = "12Nqk2jyA3XNe3rPxAaLFixytmohnMrBfCsdwrCfWNm2"
+RAKE_RECIPIENT = "331nEBz4i3XjyaUHVyHnpw9xBoW7D6P1qMPnUPd76Mth"
+WHIRLPOOL_PROGRAM = "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc"
+DEFAULT_IN_BPS = "45"
+DEFAULT_OUT_BPS = "45"
+
+[observability]
+enabled = true
+head_sampling_rate = 1
+
+[observability.traces]
+enabled = true
+head_sampling_rate = 1
+
+[[durable_objects.bindings]]
+name = "SAVINGS_HUB"
+class_name = "SavingsHub"
+script_name = "lping-jup"

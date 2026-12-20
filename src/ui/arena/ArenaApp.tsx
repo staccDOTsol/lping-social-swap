@@ -1,0 +1,861 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  useSwapLock,
+  POPULAR_TOKENS,
+  VERIFIED_12NQ_TIERS,
+  LP_ZAP_PROGRAM_ID,
+  ORCA_FEE_AUTHORITY_12NQ,
+  RAKE_RECIPIENT_331N,
+  fmtUnits,
+  fmtUsd,
+  fmtBpsPct,
+  shortAddr,
+} from "../shared/useSwapLock.ts";
+import "./arena.css";
+
+const WHIRLPOOL_PROG = "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc";
+const QUICK_SIZES = ["0.05", "0.1", "0.5", "1"] as const;
+const SLIP_STEPS = [10, 50, 100] as const;
+const TX_V1_MAX_BYTES = 4096;
+const TX_V0_MAX_BYTES = 1232;
+
+type ArenaTab = "Leaderboard" | "Live Tape" | "Tiers";
+type PickerSide = "in" | "out" | null;
+
+function solscanAccount(addr: string): string {
+  return `https://solscan.io/account/${addr}`;
+}
+
+function solscanTx(sig: string): string {
+  return `https://solscan.io/tx/${sig}`;
+}
+
+function fmtAge(ts: number): string {
+  const sec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (sec < 60) return `${sec}s`;
+  const min = Math.floor(sec / 60);
+  if (min < 60) return `${min}m`;
+  const hr = Math.floor(min / 60);
+  if (hr < 24) return `${hr}h`;
+  return `${Math.floor(hr / 24)}d`;
+}
+
+function fmtSolFromLamports(lamportsStr: string | undefined): string {
+  if (!lamportsStr) return "~0.026";
+  const lam = Number(lamportsStr);
+  if (!Number.isFinite(lam) || lam < 0) return "~0.026";
+  return `~${(lam / 1e9).toFixed(3)}`;
+}
+
+export default function ArenaApp() {
+  const {
+    state,
+    inToken,
+    outToken,
+    inMint,
+    outMint,
+    amountUi,
+    inBps,
+    outBps,
+    slippageBps,
+    tierId,
+    setInMint,
+    setOutMint,
+    setAmountUi,
+    setInBps,
+    setOutBps,
+    setSlippageBps,
+    setTierId,
+    flipPair,
+    quote,
+    quoteLoading,
+    quoteError,
+    wallet,
+    walletAvailable,
+    txModeLabel,
+    connect,
+    disconnect,
+    walletError,
+    txStatus,
+    lastTxResult,
+    lastError,
+    executeSwapAndLock,
+    shareOnXUrl,
+  } = useSwapLock("arena");
+
+  const [tab, setTab] = useState<ArenaTab>("Leaderboard");
+  const [pickerSide, setPickerSide] = useState<PickerSide>(null);
+  const [tokQuery, setTokQuery] = useState("");
+  const [flashKey, setFlashKey] = useState(0);
+  const prevOutRef = useRef<string | undefined>(undefined);
+
+  useEffect(() => {
+    const outVal = quote?.netUserOut;
+    if (outVal && prevOutRef.current && outVal !== prevOutRef.current) {
+      setFlashKey((k) => k + 1);
+    }
+    prevOutRef.current = outVal;
+  }, [quote?.netUserOut]);
+
+  useEffect(() => {
+    if (!pickerSide) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setPickerSide(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [pickerSide]);
+
+  const activeTier = useMemo(
+    () => VERIFIED_12NQ_TIERS.find((t) => t.id === tierId) ?? VERIFIED_12NQ_TIERS[0],
+    [tierId],
+  );
+
+  const configsLive = state.orca12Nq.configsLive;
+  const configsIndexed = state.orca12Nq.configsIndexed;
+  const poolsIndexed = state.orca12Nq.poolsIndexed;
+  const activePools = state.orca12Nq.activePools;
+  const totalLockedUsd = state.hub.totalLockedUsd;
+  const totalRakeUsd = state.hub.totalRakeUsd;
+  const totalLocks = state.hub.totalLocks;
+  const uniqueSavers = state.hub.uniqueSavers;
+  const leaderboard = state.hub.leaderboard;
+  const recentLocks = state.hub.recentLocks;
+  const isStale = state.stale;
+
+  const prices = state.prices;
+  const inPrice = prices[inMint] ?? null;
+  const outPrice = prices[outMint] ?? null;
+  const numAmount = Number(amountUi);
+  const inUsdEst = Number.isFinite(numAmount) && inPrice !== null ? numAmount * inPrice : null;
+
+  const netOutDisplay = quote
+    ? fmtUnits(quote.netUserOut, outToken.decimals, outToken.decimals > 6 ? 4 : 4)
+    : quoteError
+      ? "No route"
+      : "—";
+
+  const outUsdDisplay = useMemo(() => {
+    if (!quote || outPrice === null) return null;
+    const units = Number(quote.netUserOut) / 10 ** outToken.decimals;
+    return Number.isFinite(units) ? units * outPrice : null;
+  }, [quote, outPrice, outToken.decimals]);
+
+  const priceImpact = quote ? Number(quote.priceImpactPct) : 0;
+  const impactHigh = Number.isFinite(priceImpact) && priceImpact >= 1.5;
+
+  const isV0Active = lastTxResult?.format === "v0" || (!lastTxResult && txModeLabel.toLowerCase().includes("v0"));
+  const wireMaxBytes = isV0Active ? TX_V0_MAX_BYTES : TX_V1_MAX_BYTES;
+  const wireLabel = isV0Active ? "Tx v0 · ALT" : "Tx v1 · Atomic";
+  const wireBytes = lastTxResult?.txBytesLength ?? quote?.estimatedTxBytes ?? 0;
+  const wireIsExact = Boolean(lastTxResult?.txBytesLength);
+  const wirePct = Math.min(100, (wireBytes / wireMaxBytes) * 100);
+  const wireOver = wireBytes > wireMaxBytes;
+
+  const filteredTokens = useMemo(() => {
+    const q = tokQuery.trim().toLowerCase();
+    if (!q) return POPULAR_TOKENS;
+    return POPULAR_TOKENS.filter(
+      (t) =>
+        t.symbol.toLowerCase().includes(q) ||
+        t.name.toLowerCase().includes(q) ||
+        t.mint.toLowerCase().includes(q),
+    );
+  }, [tokQuery]);
+
+  const busy = txStatus === "building" || txStatus === "signing" || txStatus === "confirming";
+  const allZero = inBps === 0 && outBps === 0;
+
+  const handlePrimaryCta = () => {
+    if (busy) return;
+    void executeSwapAndLock();
+  };
+
+  const cycleSlippage = () => {
+    const cur = SLIP_STEPS.indexOf(slippageBps as (typeof SLIP_STEPS)[number]);
+    setSlippageBps(SLIP_STEPS[(cur + 1) % SLIP_STEPS.length]);
+  };
+
+  const inPct = `${((inBps / 255) * 100).toFixed(1)}%`;
+  const outPct = `${((outBps / 255) * 100).toFixed(1)}%`;
+
+  const ctaMain =
+    txStatus === "building"
+      ? isV0Active
+        ? "Compiling Tx v0…"
+        : "Compiling Tx v1…"
+      : txStatus === "signing"
+        ? "Sign in wallet…"
+        : txStatus === "confirming"
+          ? "Confirming…"
+          : allZero
+            ? "Swap (0% Lock)"
+            : "Swap & Lock";
+
+  const ctaTag = busy ? "" : !wallet ? "Preview" : allZero ? "" : `${fmtBpsPct(inBps)} / ${fmtBpsPct(outBps)}`;
+  const totalLockUsdQuote = (quote?.inLock?.usdTotal ?? 0) + (quote?.outLock?.usdTotal ?? 0);
+
+  return (
+    <div className="arena-shell">
+      {/* Top Bar */}
+      <header className="arena-top">
+        <a className="arena-brand" href="/">
+          <span className="arena-brand-mark" aria-hidden="true">
+            <span className="arena-brand-dot" />
+          </span>
+          <span>
+            LPING <span className="arena-brand-sub">Arena</span>
+          </span>
+        </a>
+
+        <nav className="arena-switch" aria-label="Interface variations">
+          <a href="https://jup.lping.fun">JUP</a>
+          <a href="https://vault.lping.fun">VAULT</a>
+          <a href="https://arena.lping.fun" className="active">
+            ARENA
+          </a>
+          <a href="https://wallet.lping.fun">WALLET</a>
+          <a href="https://lping.fun">LPING</a>
+        </nav>
+
+        <div className="arena-top-right">
+          <div className={`arena-live-pill tnum${isStale ? " stale" : ""}`}>
+            <span className="arena-live-dot" aria-hidden="true" />
+            <span>{configsLive} Live</span>
+          </div>
+          <button
+            type="button"
+            className={`arena-connect-btn tnum${wallet ? " connected" : ""}`}
+            onClick={() => (wallet ? disconnect() : void connect())}
+          >
+            {wallet ? shortAddr(wallet) : walletAvailable ? "Connect" : "No Wallet"}
+          </button>
+        </div>
+      </header>
+
+      {/* KPI Strip */}
+      <section className="arena-kpis tnum" aria-label="Protocol metrics">
+        <div className="arena-kpi">
+          <span className="arena-kpi-label">12Nq Configs</span>
+          <span className="arena-kpi-val">
+            {configsLive} / {configsIndexed}
+          </span>
+          <span className="arena-kpi-sub">Live · Indexed</span>
+        </div>
+        <div className="arena-kpi">
+          <span className="arena-kpi-label">Indexed Pools</span>
+          <span className="arena-kpi-val">{poolsIndexed.toLocaleString("en-US")}</span>
+          <span className="arena-kpi-sub">{activePools} active</span>
+        </div>
+        <div className="arena-kpi">
+          <span className="arena-kpi-label">Verified Locked</span>
+          <span className="arena-kpi-val accent">{fmtUsd(totalLockedUsd)}</span>
+          <span className="arena-kpi-sub">
+            {totalLocks > 0 ? `${totalLocks} locks · ${uniqueSavers} savers` : "Pre-launch"}
+          </span>
+        </div>
+        <div className="arena-kpi">
+          <span className="arena-kpi-label">331n Rake</span>
+          <span className="arena-kpi-val">10% Forever</span>
+          <span className="arena-kpi-sub">
+            {totalRakeUsd > 0 ? `${fmtUsd(totalRakeUsd)} locked` : "Locked on Orca"}
+          </span>
+        </div>
+      </section>
+
+      {/* 2-Column Terminal Layout */}
+      <main className="arena-grid">
+        {/* Left — Swap & Lock */}
+        <section className="arena-card" aria-label="Swap and Lock">
+          <div className="arena-card-head">
+            <span className="arena-card-title">Swap &amp; Lock</span>
+            <span className="arena-route-pill tnum">
+              {quoteLoading ? "Quoting…" : quote?.routeLabels?.[0] ? `Jupiter · ${quote.routeLabels[0]}` : "Jupiter v1"}
+            </span>
+          </div>
+
+          <div className="arena-engine-body">
+            {/* Stacked Sell / Buy Wells */}
+            <div className="arena-wells">
+              <div className="arena-well">
+                <div className="arena-well-top">
+                  <span className="arena-well-label">Sell</span>
+                  <div className="arena-presets" role="group" aria-label="Quick sizes">
+                    {QUICK_SIZES.map((sz) => (
+                      <button
+                        key={sz}
+                        type="button"
+                        className={`arena-preset-btn tnum${amountUi === sz ? " active" : ""}`}
+                        onClick={() => setAmountUi(sz)}
+                      >
+                        {sz}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="arena-well-main">
+                  <button
+                    type="button"
+                    className="arena-tok-btn"
+                    onClick={() => {
+                      setTokQuery("");
+                      setPickerSide("in");
+                    }}
+                  >
+                    <span className="arena-tok-badge" style={{ background: inToken.color }}>
+                      {inToken.symbol.slice(0, 1)}
+                    </span>
+                    <span>{inToken.symbol}</span>
+                    {inToken.badge && <span className="arena-tok-t22">{inToken.badge}</span>}
+                    <span className="arena-tok-caret">▾</span>
+                  </button>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    className="arena-amt-input tnum"
+                    aria-label="Sell amount"
+                    value={amountUi}
+                    onChange={(e) => {
+                      const raw = e.target.value.replace(/[^0-9.]/g, "");
+                      const dot = raw.indexOf(".");
+                      const v = dot === -1 ? raw : `${raw.slice(0, dot + 1)}${raw.slice(dot + 1).replace(/\./g, "")}`;
+                      setAmountUi(v);
+                    }}
+                    placeholder="0.0"
+                  />
+                </div>
+                <div className="arena-well-foot tnum">
+                  <span>{inToken.name}</span>
+                  <span>{inUsdEst !== null ? fmtUsd(inUsdEst) : "—"}</span>
+                </div>
+              </div>
+
+              <div className="arena-flip-wrap">
+                <button
+                  type="button"
+                  className="arena-flip-btn"
+                  title="Flip pair"
+                  aria-label="Flip input and output tokens"
+                  onClick={flipPair}
+                >
+                  ⇅
+                </button>
+              </div>
+
+              <div className={`arena-well${flashKey > 0 ? " flash-tick" : ""}`} key={flashKey}>
+                <div className="arena-well-top">
+                  <span className="arena-well-label">Receive</span>
+                  <div className="arena-meta-chips tnum">
+                    <span className={`arena-chip${allZero ? "" : " accent"}`}>
+                      {allZero ? "No Lock" : `Lock ${fmtUsd(totalLockUsdQuote)}`}
+                    </span>
+                    <span className={`arena-chip${impactHigh ? " danger" : ""}`}>
+                      {Number.isFinite(priceImpact) ? `${priceImpact.toFixed(2)}%` : "0.00%"} imp
+                    </span>
+                  </div>
+                </div>
+                <div className="arena-well-main">
+                  <button
+                    type="button"
+                    className="arena-tok-btn"
+                    onClick={() => {
+                      setTokQuery("");
+                      setPickerSide("out");
+                    }}
+                  >
+                    <span className="arena-tok-badge" style={{ background: outToken.color }}>
+                      {outToken.symbol.slice(0, 1)}
+                    </span>
+                    <span>{outToken.symbol}</span>
+                    {outToken.badge && <span className="arena-tok-t22">{outToken.badge}</span>}
+                    <span className="arena-tok-caret">▾</span>
+                  </button>
+                  <div
+                    className={`arena-amt-out tnum${quoteLoading ? " loading" : ""}${quoteError ? " err" : ""}`}
+                    title={quote ? `${quote.netUserOut} atomic` : undefined}
+                  >
+                    {netOutDisplay}
+                  </div>
+                </div>
+                <div className="arena-well-foot tnum">
+                  <span>{quote ? (quote.poolExists ? "Orca pool live" : "Creates Orca pool") : outToken.name}</span>
+                  <span>{outUsdDisplay !== null ? fmtUsd(outUsdDisplay) : "—"}</span>
+                </div>
+              </div>
+            </div>
+
+            {/* Dual Lock Sliders */}
+            <div className="arena-sliders">
+              <div className={`arena-slider-box${inBps === 0 ? " off" : ""}`}>
+                <div className="arena-slider-head">
+                  <span className="arena-slider-label">IN Lock · {inToken.symbol}</span>
+                  <span className="arena-slider-val tnum">{inBps === 0 ? "Off" : fmtBpsPct(inBps)}</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={255}
+                  step={1}
+                  value={inBps}
+                  aria-label="IN lock percent"
+                  className="arena-range"
+                  style={{ ["--pct" as string]: inPct, ["--track-fill" as string]: inBps === 0 ? "rgba(255,255,255,0.22)" : "#a3e635" }}
+                  onChange={(e) => setInBps(Number(e.target.value))}
+                />
+                <div className="arena-slider-sub tnum">
+                  <span>90% you{quote ? ` · ${fmtUnits(quote.inLock.userSave, inToken.decimals, 4)}` : ""}</span>
+                  <span>10% 331n</span>
+                </div>
+              </div>
+
+              <div className={`arena-slider-box${outBps === 0 ? " off" : ""}`}>
+                <div className="arena-slider-head">
+                  <span className="arena-slider-label">OUT Lock · {outToken.symbol}</span>
+                  <span className="arena-slider-val tnum">{outBps === 0 ? "Off" : fmtBpsPct(outBps)}</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={255}
+                  step={1}
+                  value={outBps}
+                  aria-label="OUT lock percent"
+                  className="arena-range"
+                  style={{ ["--pct" as string]: outPct, ["--track-fill" as string]: outBps === 0 ? "rgba(255,255,255,0.22)" : "#a3e635" }}
+                  onChange={(e) => setOutBps(Number(e.target.value))}
+                />
+                <div className="arena-slider-sub tnum">
+                  <span>90% you{quote ? ` · ${fmtUnits(quote.outLock.userSave, outToken.decimals, 4)}` : ""}</span>
+                  <span>10% 331n</span>
+                </div>
+              </div>
+            </div>
+
+            {/* Fee Tier Pills (3x2 balanced for 6 live 12Nq tiers) */}
+            <div>
+              <div className="arena-section-head">
+                <span>Orca Fee Tier (12Nq)</span>
+                <span className="mono">{activeTier.config.slice(0, 6)}… · ts{activeTier.tickSpacing}</span>
+              </div>
+              <div className="arena-tier-grid" role="group" aria-label="12Nq fee tiers">
+                {VERIFIED_12NQ_TIERS.map((tier) => (
+                  <button
+                    key={tier.id}
+                    type="button"
+                    className={`arena-tier-pill tnum${tier.id === activeTier.id ? " active" : ""}`}
+                    onClick={() => setTierId(tier.id)}
+                  >
+                    <span className="arena-tier-fee">
+                      <span>{(tier.baseFeeBps / 100).toFixed(2)}%</span>
+                      <span className="arena-tier-meta">ts{tier.tickSpacing}</span>
+                    </span>
+                    <span className="arena-tier-meta">
+                      {tier.config.slice(0, 5)}… · {tier.poolCountHint} pools
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Single Clean Wire-Size Progress Bar */}
+            <div className="arena-wire-row">
+              <div className="arena-wire-head tnum">
+                <span className="arena-wire-label">{wireLabel}</span>
+                <span className={`arena-wire-num mono${wireOver ? " over" : ""}`}>
+                  {wireBytes > 0 ? `${wireIsExact ? "" : "~"}${wireBytes.toLocaleString("en-US")}` : "—"} / {wireMaxBytes.toLocaleString("en-US")} B
+                  {lastTxResult?.accountCount ? ` · ${lastTxResult.accountCount} accts` : ""}
+                </span>
+              </div>
+              <div
+                className="arena-wire-track"
+                role="progressbar"
+                aria-valuenow={wireBytes}
+                aria-valuemin={0}
+                aria-valuemax={wireMaxBytes}
+              >
+                <div
+                  className={`arena-wire-fill${wireOver ? " over" : ""}`}
+                  style={{ width: `${wireBytes > 0 ? Math.max(4, wirePct) : 0}%` }}
+                />
+              </div>
+            </div>
+
+            {/* Single Calm Disclosure Line */}
+            <div className="arena-disclosure tnum">
+              <span>
+                Rent <strong>{fmtSolFromLamports(quote?.estimatedRentLamports)} SOL</strong>
+              </span>
+              <span>·</span>
+              <button type="button" className="arena-slip-btn" onClick={cycleSlippage} title="Cycle slippage">
+                Slip {(slippageBps / 100).toFixed(1)}%
+              </button>
+              {!allZero && (
+                <>
+                  <span>·</span>
+                  <span>
+                    <strong>+0.0001 SOL</strong> RPC pool
+                  </span>
+                </>
+              )}
+              {txModeLabel && (
+                <>
+                  <span>·</span>
+                  <span>{txModeLabel}</span>
+                </>
+              )}
+            </div>
+
+            {/* Primary CTA */}
+            <button
+              type="button"
+              className={`arena-cta${allZero ? " zero" : ""}`}
+              disabled={busy}
+              onClick={handlePrimaryCta}
+            >
+              <span>{ctaMain}</span>
+              {ctaTag && <span className="arena-cta-tag">{ctaTag}</span>}
+            </button>
+
+            {/* Execution Receipt */}
+            {(walletError || lastError || lastTxResult) && (
+              <div
+                className={`arena-receipt tnum${
+                  txStatus === "confirmed"
+                    ? " confirmed"
+                    : txStatus === "error"
+                      ? " error"
+                      : ""
+                }`}
+              >
+                <div className="arena-receipt-head">
+                  <span>
+                    {txStatus === "confirmed"
+                      ? "Confirmed on-chain"
+                      : txStatus === "previewed"
+                        ? `${isV0Active ? "Tx v0 (ALT)" : "Tx v1 (0x81)"} compiled`
+                        : "Execution alert"}
+                  </span>
+                  {lastTxResult?.txBytesLength !== undefined && (
+                    <span className="mono">
+                      {lastTxResult.txBytesLength} B · {lastTxResult.accountCount ?? "?"} accts
+                    </span>
+                  )}
+                </div>
+                {walletError && <div>{walletError}</div>}
+                {lastError && <div>{lastError}</div>}
+                {lastTxResult?.walletSupportNote && <div>{lastTxResult.walletSupportNote}</div>}
+                {lastTxResult?.simulation?.attempted && (
+                  <div style={{ color: lastTxResult.simulation.ok ? "var(--accent-hi)" : "var(--danger)" }}>
+                    Simulation: {lastTxResult.simulation.ok ? "OK" : lastTxResult.simulation.err ?? "Failed"}
+                    {lastTxResult.simulation.unitsConsumed !== null
+                      ? ` · ${lastTxResult.simulation.unitsConsumed.toLocaleString("en-US")} CU`
+                      : ""}
+                    {lastTxResult.exceedsV1Limit ? " · exceeds 4,096 B" : ""}
+                    {lastTxResult.exceedsAccountLimit ? " · exceeds 64 accts" : ""}
+                  </div>
+                )}
+                {lastTxResult?.signature && (
+                  <div>
+                    Signature:{" "}
+                    <a
+                      className="mono"
+                      href={lastTxResult.explorerUrl || solscanTx(lastTxResult.signature)}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      {shortAddr(lastTxResult.signature, 8)} ↗
+                    </a>
+                    {lastTxResult.slot ? ` · Slot ${lastTxResult.slot.toLocaleString("en-US")}` : ""}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* Right — Compact Auto-Sized Activity & Proof */}
+        <aside className="arena-right" aria-label="Activity and proofs">
+          <section className="arena-card">
+            <div className="arena-card-head">
+              <div className="arena-tabs" role="tablist" aria-label="Arena views">
+                {(["Leaderboard", "Live Tape", "Tiers"] as const).map((t) => (
+                  <button
+                    key={t}
+                    type="button"
+                    role="tab"
+                    aria-selected={tab === t}
+                    className={`arena-tab${tab === t ? " active" : ""}`}
+                    onClick={() => setTab(t)}
+                  >
+                    {t}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="arena-feed-body">
+              {tab === "Leaderboard" &&
+                (leaderboard.length === 0 ? (
+                  <div className="arena-empty">
+                    <span className="arena-empty-title">No confirmed locks yet</span>
+                    <span className="arena-empty-sub">Verified mainnet receipts only</span>
+                  </div>
+                ) : (
+                  <div className="arena-table-wrap">
+                    <table className="arena-table tnum">
+                      <thead>
+                        <tr>
+                          <th>#</th>
+                          <th>Wallet</th>
+                          <th className="num">Locks</th>
+                          <th className="num">Streak</th>
+                          <th className="num">Locked</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {leaderboard.slice(0, 12).map((row, idx) => (
+                          <tr key={row.wallet}>
+                            <td>
+                              <span className={`arena-rank-num${idx === 0 ? " top" : ""}`}>{idx + 1}</span>
+                            </td>
+                            <td>
+                              <a
+                                className="arena-row-link mono"
+                                href={solscanAccount(row.wallet)}
+                                target="_blank"
+                                rel="noreferrer"
+                              >
+                                {shortAddr(row.wallet)}
+                              </a>
+                            </td>
+                            <td className="num arena-dim">{row.lockCount}</td>
+                            <td className="num arena-dim">{row.streakDays}d</td>
+                            <td className="num arena-usd-val">{fmtUsd(row.usdLocked)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ))}
+
+              {tab === "Live Tape" &&
+                (recentLocks.length === 0 ? (
+                  <div className="arena-empty">
+                    <span className="arena-empty-title">No confirmed locks yet</span>
+                    <span className="arena-empty-sub">Verified on-chain via getTransaction</span>
+                  </div>
+                ) : (
+                  <div className="arena-table-wrap">
+                    <table className="arena-table tnum">
+                      <thead>
+                        <tr>
+                          <th>Age</th>
+                          <th>Pair</th>
+                          <th className="num">Lock</th>
+                          <th className="num">Value</th>
+                          <th className="num">Tx</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {recentLocks.slice(0, 16).map((r) => (
+                          <tr key={r.sig}>
+                            <td className="arena-dim">{fmtAge(r.ts)}</td>
+                            <td style={{ fontWeight: 500 }}>
+                              {r.inSymbol || "—"} → {r.outSymbol || "—"}
+                            </td>
+                            <td className="num arena-dim">
+                              {fmtBpsPct(r.inBps)}/{fmtBpsPct(r.outBps)}
+                            </td>
+                            <td className="num arena-usd-val">{fmtUsd(r.usdLocked)}</td>
+                            <td className="num">
+                              <a
+                                className="arena-row-link mono"
+                                href={solscanTx(r.sig)}
+                                target="_blank"
+                                rel="noreferrer"
+                              >
+                                {r.sig.slice(0, 4)}↗
+                              </a>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ))}
+
+              {tab === "Tiers" && (
+                <div className="arena-table-wrap">
+                  <table className="arena-table tnum">
+                    <thead>
+                      <tr>
+                        <th>Config</th>
+                        <th className="num">Fee</th>
+                        <th className="num">Spacing</th>
+                        <th className="num">Pools</th>
+                        <th className="num" />
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {VERIFIED_12NQ_TIERS.map((tier) => {
+                        const isSel = tier.id === activeTier.id;
+                        return (
+                          <tr key={tier.id}>
+                            <td>
+                              <a
+                                className="arena-row-link mono"
+                                href={solscanAccount(tier.config)}
+                                target="_blank"
+                                rel="noreferrer"
+                              >
+                                {tier.config.slice(0, 6)}…
+                              </a>
+                            </td>
+                            <td className="num">{(tier.baseFeeBps / 100).toFixed(2)}%</td>
+                            <td className="num arena-dim">ts{tier.tickSpacing}</td>
+                            <td className="num arena-dim">{tier.poolCountHint}</td>
+                            <td className="num">
+                              <button
+                                type="button"
+                                className={`arena-tier-select-btn${isSel ? " active" : ""}`}
+                                onClick={() => setTierId(tier.id)}
+                              >
+                                {isSel ? "Active" : "Use"}
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </section>
+
+          {/* Program Proof Card */}
+          <section className="arena-card" aria-label="Program proofs">
+            <div className="arena-card-head">
+              <span className="arena-card-title">Program Proof</span>
+              <span className="arena-route-pill">Solana Mainnet</span>
+            </div>
+            <div className="arena-proof-body">
+              <div className="arena-proof-row">
+                <span className="arena-proof-role">lp-zap Program</span>
+                <a className="arena-proof-addr mono" href={solscanAccount(LP_ZAP_PROGRAM_ID)} target="_blank" rel="noreferrer">
+                  ETZVHjJs… ↗
+                </a>
+              </div>
+              <div className="arena-proof-row">
+                <span className="arena-proof-role">Orca Authority</span>
+                <a className="arena-proof-addr mono" href={solscanAccount(ORCA_FEE_AUTHORITY_12NQ)} target="_blank" rel="noreferrer">
+                  12Nqk2jy… ↗
+                </a>
+              </div>
+              <div className="arena-proof-row">
+                <span className="arena-proof-role">331n Rake Vault</span>
+                <a className="arena-proof-addr mono" href={solscanAccount(RAKE_RECIPIENT_331N)} target="_blank" rel="noreferrer">
+                  331nEBz4… ↗
+                </a>
+              </div>
+              <div className="arena-proof-row">
+                <span className="arena-proof-role">Orca Whirlpools</span>
+                <a className="arena-proof-addr mono" href={solscanAccount(WHIRLPOOL_PROG)} target="_blank" rel="noreferrer">
+                  whirLbMi… ↗
+                </a>
+              </div>
+              <a className="arena-share-btn" href={shareOnXUrl()} target="_blank" rel="noreferrer">
+                Share on X ↗
+              </a>
+            </div>
+          </section>
+        </aside>
+      </main>
+
+      {/* Subtle Footer */}
+      <footer className="arena-footer" aria-label="Ecosystem links">
+        <nav className="arena-footer-links" aria-label="Ecosystem apps">
+          <a href="https://wallet.lping.fun" target="_blank" rel="noreferrer">
+            wallet.lping.fun
+          </a>
+          <a href="https://lping.fun" target="_blank" rel="noreferrer">
+            lping.fun
+          </a>
+          <a href="https://holosol.xyz" target="_blank" rel="noreferrer">
+            holosol.xyz
+          </a>
+          <a href="https://torosol.fun" target="_blank" rel="noreferrer">
+            torosol.fun
+          </a>
+        </nav>
+        <nav className="arena-footer-links mono" aria-label="On-chain proofs">
+          <a href={solscanAccount(LP_ZAP_PROGRAM_ID)} target="_blank" rel="noreferrer">
+            ETZVHjJs
+          </a>
+          <a href={solscanAccount(ORCA_FEE_AUTHORITY_12NQ)} target="_blank" rel="noreferrer">
+            12Nq
+          </a>
+          <a href={solscanAccount(RAKE_RECIPIENT_331N)} target="_blank" rel="noreferrer">
+            331n
+          </a>
+          <a href={solscanAccount(WHIRLPOOL_PROG)} target="_blank" rel="noreferrer">
+            whirLbMi
+          </a>
+        </nav>
+      </footer>
+
+      {/* Token Picker Modal */}
+      {pickerSide && (
+        <div className="arena-modal-backdrop" onClick={() => setPickerSide(null)}>
+          <div className="arena-modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Select token">
+            <div className="arena-modal-head">
+              <span>Select token</span>
+              <button type="button" className="arena-modal-close" onClick={() => setPickerSide(null)}>
+                Esc
+              </button>
+            </div>
+            <input
+              type="text"
+              className="arena-modal-search"
+              placeholder="Search symbol or mint address"
+              value={tokQuery}
+              onChange={(e) => setTokQuery(e.target.value)}
+              autoFocus
+            />
+            <div className="arena-modal-list">
+              {filteredTokens.map((tok) => {
+                const selected = pickerSide === "in" ? tok.mint === inMint : tok.mint === outMint;
+                return (
+                  <button
+                    key={tok.mint}
+                    type="button"
+                    className={`arena-modal-item${selected ? " selected" : ""}`}
+                    onClick={() => {
+                      if (pickerSide === "in") setInMint(tok.mint);
+                      else setOutMint(tok.mint);
+                      setPickerSide(null);
+                    }}
+                  >
+                    <div className="arena-modal-left">
+                      <span className="arena-tok-badge" style={{ background: tok.color }}>
+                        {tok.symbol.slice(0, 1)}
+                      </span>
+                      <div>
+                        <div className="arena-modal-sym">
+                          <span>{tok.symbol}</span>
+                          {tok.badge && <span className="arena-tok-t22">{tok.badge}</span>}
+                        </div>
+                        <div className="arena-modal-name">{tok.name}</div>
+                      </div>
+                    </div>
+                    <span className="arena-modal-name mono">{shortAddr(tok.mint)}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

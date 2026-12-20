@@ -1,0 +1,32 @@
+{
+  "name": "lping-social-swap",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "lping.fun SocialFi swap-and-lock lander — 3 UI/UX variations powered by upgraded lp-zap (ETZVHjJs) + 12Nq Orca dynamic fee tiers + TransactionV1 (0x81)",
+  "scripts": {
+    "dev": "vite",
+    "build:jup": "VITE_VARIANT=jup vite build --outDir dist-jup",
+    "build:vault": "VITE_VARIANT=vault vite build --outDir dist-vault",
+    "build:arena": "VITE_VARIANT=arena vite build --outDir dist-arena",
+    "build:worker": "node scripts/build-worker.mjs",
+    "build": "npm run build:jup && npm run build:vault && npm run build:arena && npm run build:worker",
+    "typecheck": "tsc --noEmit",
+    "test": "node --experimental-strip-types --test src/core/*.test.ts"
+  },
+  "dependencies": {
+    "@solana/web3.js": "^1.98.4",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250501.0",
+    "@types/node": "^22.15.0",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@vitejs/plugin-react": "^4.4.1",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5"
+  }
+}
