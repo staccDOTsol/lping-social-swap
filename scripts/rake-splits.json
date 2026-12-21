@@ -47,7 +47,7 @@
     {
       "label": "331n",
       "wallet": "331nEBz4i3XjyaUHVyHnpw9xBoW7D6P1qMPnUPd76Mth",
-      "bps": 1037
+      "bps": 1224
     },
     {
       "label": "house2",
@@ -62,308 +62,293 @@
     {
       "label": "twab:FNLW…F49g",
       "wallet": "FNLWXe1Aw1Q2coPjsR1zXXsEQxVDzzRiTapTKvaKF49g",
-      "bps": 934
+      "bps": 751
     },
     {
       "label": "twab:9Hsv…n59p",
       "wallet": "9HsvfqHcZWanqvvnSj75vQ56RNqRNN2fKBFFu7UDn59p",
-      "bps": 679
-    },
-    {
-      "label": "twab:AaGv…u5iP",
-      "wallet": "AaGvHGXZHeAPLCU2LwYtxoKy1qopJicFtRsNX26Uu5iP",
-      "bps": 458
+      "bps": 568
     },
     {
       "label": "twab:9VJr…bArS",
       "wallet": "9VJrQn13txKZA25tHsayuwgBVmy2C2N4iNjxR5RabArS",
-      "bps": 377
+      "bps": 419
+    },
+    {
+      "label": "twab:AaGv…u5iP",
+      "wallet": "AaGvHGXZHeAPLCU2LwYtxoKy1qopJicFtRsNX26Uu5iP",
+      "bps": 368
     },
     {
       "label": "twab:4rWY…1T3f",
       "wallet": "4rWYkgLDWJjSUriTXcA8BTMENtTB119SykH8jDd81T3f",
-      "bps": 325
+      "bps": 361
     },
     {
       "label": "twab:HSEs…HBNv",
       "wallet": "HSEsY8Vjcq4xurf3CxgUhGzEq55omAitTZJiH12YHBNv",
-      "bps": 301
-    },
-    {
-      "label": "twab:BxxT…Yu6f",
-      "wallet": "BxxThMXBSo8oRp8c1BCttKeRRhU1Pb6N6hhr3zy8Yu6f",
-      "bps": 290
+      "bps": 335
     },
     {
       "label": "twab:2Rr1…v878",
       "wallet": "2Rr1zZUsoRZvAxazrWW6VEx4Nj8yVozwakv4qEyov878",
-      "bps": 284
+      "bps": 316
     },
     {
       "label": "twab:3wvx…rSWe",
       "wallet": "3wvxYhDb1cRiM6C54GBUipYLuxmAFYBqsgM1GowyrSWe",
-      "bps": 281
+      "bps": 313
     },
     {
       "label": "twab:J2HR…uUHs",
       "wallet": "J2HRrHanJBHK9yJ9mk7hCmDsXfdWXoNjxtbyscuwuUHs",
-      "bps": 276
+      "bps": 307
     },
     {
       "label": "twab:J5qB…Z6yL",
       "wallet": "J5qByPJx4KkowoKLNrNircAXJtRJUMkeL9S4WANmZ6yL",
-      "bps": 248
+      "bps": 276
     },
     {
       "label": "twab:6sDQ…Lcuw",
       "wallet": "6sDQt8brDPXNBoygBx3p6VhK8vVU1ABzpVYqPmVNLcuw",
-      "bps": 223
+      "bps": 242
+    },
+    {
+      "label": "twab:BxxT…Yu6f",
+      "wallet": "BxxThMXBSo8oRp8c1BCttKeRRhU1Pb6N6hhr3zy8Yu6f",
+      "bps": 231
     },
     {
       "label": "twab:79cQ…QSaC",
       "wallet": "79cQfCY83W8T6X2pZprNVNBJbN9WCcmMbQ3LTir9QSaC",
-      "bps": 183
+      "bps": 203
     },
     {
       "label": "twab:E6RY…jnCk",
       "wallet": "E6RYsq2pzhXHLQ8yY9Q9BYKhN7adso3Us7BAWiJjnCk",
-      "bps": 174
-    },
-    {
-      "label": "twab:9Bif…VR3F",
-      "wallet": "9Bifsg1jeYaPhHwgiS9rz8J27iSHTgsh4544EvPnVR3F",
-      "bps": 158
+      "bps": 193
     },
     {
       "label": "twab:Z6BL…9MHs",
       "wallet": "Z6BLE1zwstwLcRGCXCpREWq1ixpXCXm6SAY94yt9MHs",
-      "bps": 152
+      "bps": 168
+    },
+    {
+      "label": "twab:9Bif…VR3F",
+      "wallet": "9Bifsg1jeYaPhHwgiS9rz8J27iSHTgsh4544EvPnVR3F",
+      "bps": 127
     },
     {
       "label": "twab:DVrJ…jTEP",
       "wallet": "DVrJ65Pyg3hHMhkhJDK8K9dUhC5eFFjtBjVDqcfCjTEP",
-      "bps": 109
-    },
-    {
-      "label": "twab:FP7c…JAGS",
-      "wallet": "FP7c58jZzqPedqvPj3fUuLVYohiktkqW1nddNkrrJAGS",
-      "bps": 107
+      "bps": 122
     },
     {
       "label": "twab:Bv5V…PJrW",
       "wallet": "Bv5VtX8yhoYCSHn7W3kRKdh7ux7t7tGckzAxEnZ1PJrW",
-      "bps": 107
+      "bps": 119
     },
     {
       "label": "twab:5Ec9…kJn7",
       "wallet": "5Ec96F4BsTimxWtkrSe5JSCZbk68rLtw8Y8HJzVrkJn7",
-      "bps": 102
+      "bps": 113
     },
     {
       "label": "twab:HC5w…Xbvz",
       "wallet": "HC5wdDbevsTrhHBAcBYLQr8W72UMHG1HmsNXGTqwXbvz",
-      "bps": 97
-    },
-    {
-      "label": "twab:9PCS…7gbi",
-      "wallet": "9PCS3Q4Zd93aVSB67Fv1PDNpPq3vdTqcuCw4FZ5S7gbi",
-      "bps": 93
-    },
-    {
-      "label": "twab:5sto…3LDK",
-      "wallet": "5stordj77jffwFg7Snk4iVr9jZsbymc2N7iv8eUH3LDK",
-      "bps": 71
-    },
-    {
-      "label": "twab:9rZV…mXvL",
-      "wallet": "9rZVBdUG6d4N7CQCPp7XoDoDJx84BgQF9JHHqTPNmXvL",
-      "bps": 68
+      "bps": 107
     },
     {
       "label": "twab:CCUU…GYyh",
       "wallet": "CCUUSbppmkM6dHcFAyPUbptcka5rVsta2r74cBArGYyh",
-      "bps": 61
+      "bps": 68
+    },
+    {
+      "label": "twab:FP7c…JAGS",
+      "wallet": "FP7c58jZzqPedqvPj3fUuLVYohiktkqW1nddNkrrJAGS",
+      "bps": 67
     },
     {
       "label": "twab:8D5j…u2a7",
       "wallet": "8D5jEfYd971Q4xtbnERS8uXXQXszdP8adRkXfB89u2a7",
-      "bps": 60
+      "bps": 67
+    },
+    {
+      "label": "twab:9PCS…7gbi",
+      "wallet": "9PCS3Q4Zd93aVSB67Fv1PDNpPq3vdTqcuCw4FZ5S7gbi",
+      "bps": 66
+    },
+    {
+      "label": "twab:5sto…3LDK",
+      "wallet": "5stordj77jffwFg7Snk4iVr9jZsbymc2N7iv8eUH3LDK",
+      "bps": 57
+    },
+    {
+      "label": "twab:9rZV…mXvL",
+      "wallet": "9rZVBdUG6d4N7CQCPp7XoDoDJx84BgQF9JHHqTPNmXvL",
+      "bps": 55
     },
     {
       "label": "twab:CVnt…p7zs",
       "wallet": "CVnt9Cd6wW8BpWDNuYoQ5oxhSux6tcER1Nu8uH34p7zs",
-      "bps": 47
+      "bps": 53
     },
     {
       "label": "twab:2fRc…vby9",
       "wallet": "2fRcV27LP9okkb79FBLQNr2neg3Jz9zoieo7Tzujvby9",
-      "bps": 46
-    },
-    {
-      "label": "twab:CKXy…tEU1",
-      "wallet": "CKXyAMrpNhqDaLyWJWvDitCwhvi2W6QGVya7Z3hqtEU1",
-      "bps": 43
+      "bps": 51
     },
     {
       "label": "twab:FVGJ…eJhE",
       "wallet": "FVGJkovxeQnYFbms52S91ryrgN28qMYr6U6py8SheJhE",
-      "bps": 43
+      "bps": 48
     },
     {
-      "label": "twab:5qYf…pdhj",
-      "wallet": "5qYfrXj5eEt4iHshQ8BBdfKhzQxKNmuHxLkv1tQgpdhj",
-      "bps": 37
-    },
-    {
-      "label": "twab:5j6N…wJ8m",
-      "wallet": "5j6NZ56w4jeqsTHaizxE63vQFdTc11czvxTtuBmbwJ8m",
-      "bps": 37
-    },
-    {
-      "label": "twab:5LVz…nsci",
-      "wallet": "5LVzKwS3TbHN8hWEvXkusk3APr4RDNHxRHNTJemwnsci",
-      "bps": 37
-    },
-    {
-      "label": "twab:DVrj…MSoE",
-      "wallet": "DVrjvixBAMcNYQwUVBgqmczZ7UXAvLTEq8BizHaQMSoE",
-      "bps": 34
-    },
-    {
-      "label": "twab:Ezgp…h8ti",
-      "wallet": "Ezgpc3fD7zo9X69hfxzE9u8vPXdCKiw7v3d6T2wKh8ti",
-      "bps": 31
-    },
-    {
-      "label": "twab:BJ7e…pTK1",
-      "wallet": "BJ7ebAoRf7cbdxthWBPhs51CwC9Nx8hoChiid3QgpTK1",
-      "bps": 31
-    },
-    {
-      "label": "twab:Afqp…RnaF",
-      "wallet": "AfqpGYgVrKYbSRBwGJtR9Wv7iqypG8jpdqwxfELrRnaF",
-      "bps": 28
-    },
-    {
-      "label": "twab:DUcT…6D17",
-      "wallet": "DUcTNqnc6hoF4msQptqvpamuRXLqYqDgUASneWLx6D17",
-      "bps": 27
-    },
-    {
-      "label": "twab:9KMZ…MttB",
-      "wallet": "9KMZQpUqA75s1RqWV8366xt9pNyxy86YtGoKETN4MttB",
-      "bps": 27
-    },
-    {
-      "label": "twab:Htmk…5max",
-      "wallet": "HtmkkwvzNYk4rR57sdEtyA6o86uejycmkqdKCkaK5max",
-      "bps": 27
-    },
-    {
-      "label": "twab:45rn…uX8C",
-      "wallet": "45rn4f5jVivXb9MFAgDJL39GJRJ98YF8yn2rHZK3uX8C",
-      "bps": 27
-    },
-    {
-      "label": "twab:AsKg…xf5o",
-      "wallet": "AsKgRkBZJKKnJ4SVgrH74AyWkkwg8SJHQ5NKpAw2xf5o",
-      "bps": 23
-    },
-    {
-      "label": "twab:4kv6…ek3m",
-      "wallet": "4kv6vuTfq53Gj7sYXByMHyENRtASJvUG9QSUTjL6ek3m",
-      "bps": 23
+      "label": "twab:CKXy…tEU1",
+      "wallet": "CKXyAMrpNhqDaLyWJWvDitCwhvi2W6QGVya7Z3hqtEU1",
+      "bps": 42
     },
     {
       "label": "twab:G1Mf…kGGf",
       "wallet": "G1MfCsof4khy6ttWZ14v1kmHynU3LVcANQfyG6nTkGGf",
-      "bps": 20
+      "bps": 41
+    },
+    {
+      "label": "twab:5j6N…wJ8m",
+      "wallet": "5j6NZ56w4jeqsTHaizxE63vQFdTc11czvxTtuBmbwJ8m",
+      "bps": 41
+    },
+    {
+      "label": "twab:5LVz…nsci",
+      "wallet": "5LVzKwS3TbHN8hWEvXkusk3APr4RDNHxRHNTJemwnsci",
+      "bps": 41
+    },
+    {
+      "label": "twab:DVrj…MSoE",
+      "wallet": "DVrjvixBAMcNYQwUVBgqmczZ7UXAvLTEq8BizHaQMSoE",
+      "bps": 38
+    },
+    {
+      "label": "twab:9KMZ…MttB",
+      "wallet": "9KMZQpUqA75s1RqWV8366xt9pNyxy86YtGoKETN4MttB",
+      "bps": 31
+    },
+    {
+      "label": "twab:Htmk…5max",
+      "wallet": "HtmkkwvzNYk4rR57sdEtyA6o86uejycmkqdKCkaK5max",
+      "bps": 31
+    },
+    {
+      "label": "twab:45rn…uX8C",
+      "wallet": "45rn4f5jVivXb9MFAgDJL39GJRJ98YF8yn2rHZK3uX8C",
+      "bps": 30
+    },
+    {
+      "label": "twab:5qYf…pdhj",
+      "wallet": "5qYfrXj5eEt4iHshQ8BBdfKhzQxKNmuHxLkv1tQgpdhj",
+      "bps": 29
+    },
+    {
+      "label": "twab:AsKg…xf5o",
+      "wallet": "AsKgRkBZJKKnJ4SVgrH74AyWkkwg8SJHQ5NKpAw2xf5o",
+      "bps": 26
+    },
+    {
+      "label": "twab:Ezgp…h8ti",
+      "wallet": "Ezgpc3fD7zo9X69hfxzE9u8vPXdCKiw7v3d6T2wKh8ti",
+      "bps": 25
+    },
+    {
+      "label": "twab:BJ7e…pTK1",
+      "wallet": "BJ7ebAoRf7cbdxthWBPhs51CwC9Nx8hoChiid3QgpTK1",
+      "bps": 25
+    },
+    {
+      "label": "twab:4kv6…ek3m",
+      "wallet": "4kv6vuTfq53Gj7sYXByMHyENRtASJvUG9QSUTjL6ek3m",
+      "bps": 25
+    },
+    {
+      "label": "twab:Afqp…RnaF",
+      "wallet": "AfqpGYgVrKYbSRBwGJtR9Wv7iqypG8jpdqwxfELrRnaF",
+      "bps": 22
+    },
+    {
+      "label": "twab:DUcT…6D17",
+      "wallet": "DUcTNqnc6hoF4msQptqvpamuRXLqYqDgUASneWLx6D17",
+      "bps": 22
     },
     {
       "label": "twab:4NHh…qB3A",
       "wallet": "4NHhiG31Rc2fTiCyMdSCHqBpGkXg1Wtkjz4hkVH2qB3A",
-      "bps": 18
-    },
-    {
-      "label": "twab:2Lab…T4Un",
-      "wallet": "2LabfbbLLAouLadvBNNLdkAXCWYT6JbSfmVo6UP4T4Un",
-      "bps": 17
-    },
-    {
-      "label": "twab:EoQA…S3za",
-      "wallet": "EoQAeztk7cYPanLiDH9qBfrzBK7c48hLwDoT6he5S3za",
-      "bps": 15
-    },
-    {
-      "label": "twab:8hnz…ETnx",
-      "wallet": "8hnzQDrSrjnEqaTZZGcaMZHvXmbVuug5xNNv4B41ETnx",
-      "bps": 15
+      "bps": 20
     },
     {
       "label": "twab:ECzf…iH5v",
       "wallet": "ECzfkWnQFi8Dw22DtZrEmGBdc6xhhfb7KJ5DjZN2iH5v",
-      "bps": 14
+      "bps": 19
+    },
+    {
+      "label": "twab:8hnz…ETnx",
+      "wallet": "8hnzQDrSrjnEqaTZZGcaMZHvXmbVuug5xNNv4B41ETnx",
+      "bps": 16
     },
     {
       "label": "twab:5fyd…5NKZ",
       "wallet": "5fyd9Noq2K3h5XF7Hn2aprLro4x2D9dZLVnketTc5NKZ",
-      "bps": 14
+      "bps": 16
+    },
+    {
+      "label": "twab:2Lab…T4Un",
+      "wallet": "2LabfbbLLAouLadvBNNLdkAXCWYT6JbSfmVo6UP4T4Un",
+      "bps": 13
     },
     {
       "label": "twab:7QUh…Px8H",
       "wallet": "7QUhk8gRhwaaFysRHMtgQZ9MHRZaXgGsz6ExWicgPx8H",
+      "bps": 13
+    },
+    {
+      "label": "twab:EoQA…S3za",
+      "wallet": "EoQAeztk7cYPanLiDH9qBfrzBK7c48hLwDoT6he5S3za",
       "bps": 12
     },
     {
       "label": "twab:DEXG…NuTS",
       "wallet": "DEXGUYMrUaNTAkVgVvuDuMjycdwTcq2qhqhbv1EdNuTS",
-      "bps": 11
-    },
-    {
-      "label": "twab:27cZ…sGb2",
-      "wallet": "27cZccMpRTpN3NpAqXPcyfq6EJqDu81y8z23NZ78sGb2",
       "bps": 9
     },
     {
       "label": "twab:2ZZe…iiaJ",
       "wallet": "2ZZeCwLEE8hczBxJW8KpKNKePgCxrTGa6XHaCdsSiiaJ",
-      "bps": 8
-    },
-    {
-      "label": "twab:B8VC…dy1e",
-      "wallet": "B8VCqxp248GAXqzhywjkLVfqYNP66uctnTf9WwTkdy1e",
-      "bps": 7
+      "bps": 6
     },
     {
       "label": "twab:CjDu…a46C",
       "wallet": "CjDuH7dNDAmHQuYNSaSnWXZXL3bs3d3twcorY4Tra46C",
-      "bps": 5
+      "bps": 4
     },
     {
       "label": "twab:5WYq…9nY2",
       "wallet": "5WYq72bVdCvsM1xYCo1EofqJc9Xp5bsegAGgLm8N9nY2",
-      "bps": 4
+      "bps": 3
     },
     {
       "label": "twab:DEDD…vJ2u",
       "wallet": "DEDDj4htXmBrbc4wpC45Hv6pkiK1BzJX9CfND2SovJ2u",
-      "bps": 4
+      "bps": 3
     },
     {
       "label": "twab:Ce2y…nbhE",
       "wallet": "Ce2yYJYfMh6kTMotXEmiys8U8Sg33qWk7yAUnU5anbhE",
-      "bps": 2
+      "bps": 1
     },
     {
       "label": "twab:ARFa…6ST2",
       "wallet": "ARFaNGsXfw1Lff6mdyqmXdR8ebmnhP1KDznDRzFx6ST2",
       "bps": 1
-    },
-    {
-      "label": "twab:Hkxn…e1Yt",
-      "wallet": "HkxnSExfoYHQPqZCXUABbjMznV7WXEdMuUEmy3HAe1Yt",
-      "bps": 1
     }
   ],
-  "lastTwabAt": "2026-12-20T23:48:07.452Z"
+  "lastTwabAt": "2026-12-21T00:42:51.614Z"
 }

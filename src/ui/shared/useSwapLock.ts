@@ -545,10 +545,19 @@ async function simulateWire(wireBase64: string): Promise<SimulationSummary> {
   }
 }
 
+function readUrlMint(param: string, fallback: string): string {
+  try {
+    const v = new URLSearchParams(window.location.search).get(param)?.trim() ?? "";
+    return /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(v) ? v : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 export function useSwapLock(variant: Variant): SwapLockHook {
   const [state, setState] = useState<AppState>(() => makeInitialState(variant));
-  const [inMint, setInMintRaw] = useState<string>(SOL_MINT);
-  const [outMint, setOutMintRaw] = useState<string>(USDC_MINT);
+  const [inMint, setInMintRaw] = useState<string>(() => readUrlMint("inputMint", SOL_MINT));
+  const [outMint, setOutMintRaw] = useState<string>(() => readUrlMint("outputMint", USDC_MINT));
   const [amountUi, setAmountUi] = useState<string>("0.1");
   const [inBps, setInBpsRaw] = useState<number>(45);
   const [outBps, setOutBpsRaw] = useState<number>(45);
