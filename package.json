@@ -12,7 +12,8 @@
     "build:worker": "node scripts/build-worker.mjs",
     "build": "npm run build:jup && npm run build:vault && npm run build:arena && npm run build:worker",
     "typecheck": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test src/core/*.test.ts"
+    "test": "node --experimental-strip-types --test src/core/*.test.ts src/worker/*.test.ts src/ui/shared/*.test.ts",
+    "verify:rake": "npm run build:worker && node scripts/verify-rake.mjs"
   },
   "dependencies": {
     "@solana/web3.js": "^1.98.4",

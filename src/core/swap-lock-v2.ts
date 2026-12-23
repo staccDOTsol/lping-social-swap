@@ -74,6 +74,7 @@ export const FLAGSHIP_WSOL_USDC = {
   vaultB: "38KFGDMuLWuLiqURKr9MobMqdctPqgwgkW8h4qG2YBer",
   rakeAtaA: "HkXojCYG2tHdvfFBDcbKLRt3NTjwXRSoKURr57UTC5EQ",
   rakeAtaB: "FhpP4cY3UjsPUv4QfgkcjvwNgQNjYgoA1PTUamkZZZzg",
+  // Historical examples only. Resolve both sides from confirmed accounts for every build.
   rakeA: {
     posMint: "CP16cakSrHxA3fFMqZnt24BUPm2aC2BqhZPbELoePur1",
     pos: "GsAC2zxDkgF7vdC3A3QhomS62Wq4CzzLVmN8TDdqMRMc",

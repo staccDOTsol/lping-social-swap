@@ -1,14 +1,15 @@
+import { rakeRange, pickPosition } from "../core/rake.ts";
 import {
   LP_ZAP_PROGRAM_ID,
   ORCA_FEE_AUTHORITY_12NQ,
   ORCA_WHIRLPOOL_PROGRAM_ID,
   RAKE_RECIPIENT_331N,
   TOKEN_PROGRAM_ID,
+  encodeBase64,
   ataAddress,
   decodeBase58,
   orderWhirlpoolMints,
   shortAddr,
-  singleSidedTickRange,
   sqrtPriceX64FromPrice,
   tickArrayPda,
   tickFromPriceBPerAAtomic,
@@ -18,18 +19,19 @@ import {
   DEFAULT_IN_LOCK_BPS,
   DEFAULT_OUT_LOCK_BPS,
   MAX_LOCK_BPS,
+  RENT_POSITION_LAMPORTS,
+  RENT_POS_MINT_ATA_LAMPORTS,
+  RENT_LOCK_CONFIG_LAMPORTS,
   calcLockSplit,
   computeSwapLockBreakdown,
   isValidPubkey,
   randomPlaceholderPubkey,
 } from "../core/swap-lock.ts";
 import {
-  FLAGSHIP_WSOL_USDC,
   RAKE_VAULT_PDA,
   STATIC_ALT_ADDRESS,
   buildInitVaultPosInstruction,
   buildSwapAndLockV2Instruction,
-  type VaultPosMeta,
 } from "../core/swap-lock-v2.ts";
 import {
   DEFAULT_TIER,
@@ -68,6 +70,7 @@ import {
   HOLOSOL_TRIAL_METHODS,
   WSOL_MINT,
   decodeWhirlpoolAccount,
+  confirmedAccounts,
   ensureWsolWrapCoversGrossIn,
   extractRouteLabels,
   fetchAltAddresses,
@@ -75,15 +78,12 @@ import {
   fetchJupiterQuoteBestFit,
   fetchJupiterSwapInstructions,
   fetchLivePrices,
-  fetchMultipleAccountsSafe,
-  fetchWhirlpoolSnapshot,
   fetchWithTimeout,
   jupIxToRaw,
   makeHolosolRidealongIx,
   parseLegsMaskFromLogs,
   parseSwapAndLockIxData,
-  resolveRakeAndUserPositions,
-  resolveTokenProgramFromAccount,
+  lockState,
   rpcProxyWithFailover,
   rpcRequest,
 } from "./solana.ts";
@@ -295,7 +295,9 @@ async function handleQuote(url: URL, env: Env): Promise<Response> {
   let inBps: number;
   let outBps: number;
   let slippageBps: number;
+  let tier: OrcaTierConfig;
   try {
+    tier = resolveTierStrict(url.searchParams.get("tierId"));
     grossIn = parsePositiveAtomic(url.searchParams.get("amount"));
     inBps = parseBps(url.searchParams.get("inBps"), Number(env.DEFAULT_IN_BPS || DEFAULT_IN_LOCK_BPS), "inBps");
     outBps = parseBps(url.searchParams.get("outBps"), Number(env.DEFAULT_OUT_BPS || DEFAULT_OUT_LOCK_BPS), "outBps");
@@ -304,7 +306,6 @@ async function handleQuote(url: URL, env: Env): Promise<Response> {
     return errResp(e instanceof Error ? e.message : "invalid parameters", 400);
   }
 
-  const tier = resolveTier(url.searchParams.get("tierId"));
   const inLockSplit = calcLockSplit(grossIn, inBps);
   const swapIn = grossIn - inLockSplit.total;
   if (swapIn <= 0n) {
@@ -315,19 +316,29 @@ async function handleQuote(url: URL, env: Env): Promise<Response> {
   const wpAddress = whirlpoolPda(tier.config, mintA, mintB, tier.feeTierIndex);
   const rpcUrls = getRpcUrls(env);
 
-  const [jupQuote, wpSnap, priceData] = await Promise.all([
+  const [jupQuote, state, priceData] = await Promise.all([
     fetchJupiterQuoteBestFit({ inputMint, outputMint, amount: swapIn, slippageBps }),
-    fetchWhirlpoolSnapshot(rpcUrls, wpAddress),
+    lockState({ rpcUrls, whirlpool: wpAddress, tier, mintA, mintB, inIsA, inBps, outBps }).catch(() => null),
     fetchLivePrices([inputMint, outputMint]),
   ]);
 
+  if (!state) return errResp("Unable to verify the live pool or positions. Refresh the quote.", 503);
+  const { wpSnap, posDiscovery, rakePositionsReady, setupRequired, snapshotSlot, inDec, outDec } = state;
   const expectedSwapOut = BigInt(jupQuote.outAmount);
   const otherAmountThreshold = BigInt(jupQuote.otherAmountThreshold || jupQuote.outAmount);
   const impliedTick = tickFromPriceBPerAAtomic(impliedPriceBPerAAtomic(swapIn, expectedSwapOut, inIsA));
   const tickCurrent = wpSnap.exists && typeof wpSnap.tickCurrent === "number" ? wpSnap.tickCurrent : impliedTick;
 
-  const inLegRange = inBps > 0 ? singleSidedTickRange(tickCurrent, tier.tickSpacing, inIsA) : null;
-  const outLegRange = outBps > 0 ? singleSidedTickRange(tickCurrent, tier.tickSpacing, !inIsA) : null;
+  if ((inBps && !inLockSplit.rake331n) || (outBps && !calcLockSplit(otherAmountThreshold, outBps).rake331n)) {
+    return errResp("Amount too small for the requested lock split", 400);
+  }
+  let inLegRange, outLegRange;
+  try {
+    inLegRange = inBps ? posDiscovery.rakeIn ?? rakeRange(tickCurrent, tier.tickSpacing, inIsA) : null;
+    outLegRange = outBps ? posDiscovery.rakeOut ?? rakeRange(tickCurrent, tier.tickSpacing, !inIsA) : null;
+  } catch {
+    return errResp("No buffered single-sided range at this tick", 409);
+  }
 
   // Check exact tick array existence in one RPC batch when pool already exists.
   const uniqueTickStarts = new Set<number>();
@@ -343,7 +354,7 @@ async function handleQuote(url: URL, env: Env): Promise<Response> {
   let tickArraysToInit = uniqueTickStarts.size;
   if (wpSnap.exists && uniqueTickStarts.size > 0) {
     const taAddrs = [...uniqueTickStarts].map((s) => tickArrayPda(wpAddress, s));
-    const taInfos = await fetchMultipleAccountsSafe(rpcUrls, taAddrs);
+    const { value: taInfos } = await confirmedAccounts(rpcUrls, taAddrs, snapshotSlot);
     tickArraysToInit = taInfos.filter((a) => !a || a.owner !== ORCA_WHIRLPOOL_PROGRAM_ID).length;
   }
 
@@ -353,13 +364,9 @@ async function handleQuote(url: URL, env: Env): Promise<Response> {
     inLockBps: inBps,
     outLockBps: outBps,
     poolExists: wpSnap.exists,
-    tickArraysToInit,
+    tickArraysToInit, rakeReady: rakePositionsReady,
   });
 
-  const inTok = findToken(inputMint);
-  const outTok = findToken(outputMint);
-  const inDec = inTok?.decimals ?? 9;
-  const outDec = outTok?.decimals ?? 6;
   const routeLabels = extractRouteLabels(jupQuote);
   const impactNum = Number(jupQuote.priceImpactPct ?? "0");
 
@@ -392,7 +399,7 @@ async function handleQuote(url: URL, env: Env): Promise<Response> {
     tier,
     whirlpool: wpAddress,
     poolExists: wpSnap.exists,
-    tickCurrent,
+    tickCurrent, snapshotSlot, setupRequired, rakePositionsReady,
     inRange: inLegRange ? { tickLower: inLegRange.tickLower, tickUpper: inLegRange.tickUpper } : null,
     outRange: outLegRange ? { tickLower: outLegRange.tickLower, tickUpper: outLegRange.tickUpper } : null,
     estimatedRentLamports: breakdown.estimatedRentLamports.toString(),
@@ -458,28 +465,13 @@ function normalizeTxFormatStrict(raw: unknown): "auto" | "v1" | "v0" {
 }
 
 function pickEphemeralStrict(candidate: unknown, seedByte: number, name: string): string {
-  if (candidate === undefined || candidate === null || candidate === "") {
+  if (candidate === undefined) {
     return randomPlaceholderPubkey(seedByte);
   }
   if (typeof candidate !== "string" || !isValidPubkey(candidate.trim())) {
     throw new Error(`ephemeral.${name} must be a valid Solana pubkey`);
   }
   return candidate.trim();
-}
-
-function dummyRakePosMeta(wp: string, tickLower: number, tickUpper: number, startLo: number, startHi: number, seed: number): VaultPosMeta {
-  const posMint = randomPlaceholderPubkey(seed);
-  return {
-    posMint,
-    pos: randomPlaceholderPubkey(seed + 10),
-    posAta: randomPlaceholderPubkey(seed + 20),
-    tickLower,
-    tickUpper,
-    startLo,
-    startHi,
-    taLo: tickArrayPda(wp, startLo),
-    taHi: tickArrayPda(wp, startHi),
-  };
 }
 
 async function handleBuildTx(req: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
@@ -549,7 +541,7 @@ async function handleBuildTx(req: Request, env: Env, ctx?: ExecutionContext): Pr
     ? (u: string) => { if (u === pooledSession) depletePooledHolosolSession(env, u, ctx); }
     : undefined;
 
-  const [bhRes, acctBatch, priceData, altAddresses] = await Promise.all([
+  const [bhRes, state, priceData, altAddresses] = await Promise.all([
     rpcRequest<{ value: { blockhash: string; lastValidBlockHeight: number } }>(
       rpcUrls,
       "getLatestBlockhash",
@@ -557,7 +549,7 @@ async function handleBuildTx(req: Request, env: Env, ctx?: ExecutionContext): Pr
       6_000,
       { onPaymentRequired: onPayReq },
     ),
-    fetchMultipleAccountsSafe(rpcUrls, [wpAddress, inputMint, outputMint]),
+    lockState({ rpcUrls, whirlpool: wpAddress, tier, mintA, mintB, inIsA, inBps, outBps, user }).catch(() => null),
     fetchLivePrices([inputMint, outputMint]),
     fetchAltAddresses(rpcUrls, STATIC_ALT_ADDRESS),
   ]);
@@ -568,44 +560,71 @@ async function handleBuildTx(req: Request, env: Env, ctx?: ExecutionContext): Pr
     return errResp("failed to fetch recentBlockhash from RPC", 502);
   }
 
-  const isFlagship = wpAddress === FLAGSHIP_WSOL_USDC.whirlpool;
-  const wpSnap = decodeWhirlpoolAccount(wpAddress, acctBatch[0] ?? null);
-  const inTok = findToken(inputMint);
-  const outTok = findToken(outputMint);
-  const inTokenProgram = resolveTokenProgramFromAccount(acctBatch[1] ?? null, inTok?.tokenProgram ?? "spl");
-  const outTokenProgram = resolveTokenProgramFromAccount(acctBatch[2] ?? null, outTok?.tokenProgram ?? "spl");
+  if (!state) return errResp("Unable to verify the live pool or positions. Refresh the quote.", 503);
+  const { wpSnap, needsLock, inTokenProgram, outTokenProgram, inDec, outDec,
+    posDiscovery, rakePositionsReady } = state;
+  if (inBps && !inLockSplit.rake331n) return errResp("Input too small for the requested lock split", 400);
   const tpA = inIsA ? inTokenProgram : outTokenProgram;
   const tpB = inIsA ? outTokenProgram : inTokenProgram;
 
-  const vaultA = wpSnap.exists && wpSnap.vaultA
-    ? wpSnap.vaultA
-    : isFlagship
-      ? FLAGSHIP_WSOL_USDC.vaultA
-      : vaultAEph ?? randomPlaceholderPubkey(1);
-  const vaultB = wpSnap.exists && wpSnap.vaultB
-    ? wpSnap.vaultB
-    : isFlagship
-      ? FLAGSHIP_WSOL_USDC.vaultB
-      : vaultBEph ?? randomPlaceholderPubkey(2);
+  const vaultA = wpSnap.vaultA ?? vaultAEph ?? randomPlaceholderPubkey(1);
+  const vaultB = wpSnap.vaultB ?? vaultBEph ?? randomPlaceholderPubkey(2);
 
   const lookupTables = altAddresses.length > 0
     ? [{ key: STATIC_ALT_ADDRESS, addresses: altAddresses }]
     : [];
 
-  // Pre-discover existing frozen user & rake_vault positions when pool exists (or flagship fast path).
-  const initialTick = wpSnap.exists && typeof wpSnap.tickCurrent === "number" ? wpSnap.tickCurrent : -28222;
-  const posDiscovery = (inBps > 0 || outBps > 0) && (wpSnap.exists || isFlagship)
-    ? await resolveRakeAndUserPositions({
-        rpcUrls,
-        user,
-        whirlpool: wpAddress,
-        tickCurrent: initialTick,
-        tickSpacing: tier.tickSpacing,
-        inIsA,
-        needIn: inBps > 0,
-        needOut: outBps > 0,
-      })
-    : { rakeIn: null, rakeOut: null, userIn: null, userOut: null };
+  const tooSmall = "Output too small for the requested lock split";
+  if (state.setupRequired) {
+    // Tag 2 has its own payer, seed, mint signer and rent. Never expose a
+    // Tag 3 transaction until a fresh scan finds its actual frozen NFT.
+    let tick = wpSnap.tickCurrent;
+    let sqrtPrice = BigInt(wpSnap.sqrtPriceX64 ?? "0");
+    if (!wpSnap.exists || outBps) {
+      const quote = await fetchJupiterQuoteBestFit({ inputMint, outputMint, amount: swapIn, slippageBps });
+      if (outBps && !calcLockSplit(BigInt(quote.otherAmountThreshold), outBps).rake331n) return errResp(tooSmall, 400);
+      if (!wpSnap.exists) {
+        const price = impliedPriceBPerAAtomic(swapIn, BigInt(quote.outAmount), inIsA);
+        tick = tickFromPriceBPerAAtomic(price);
+        sqrtPrice = sqrtPriceX64FromPrice(price);
+      }
+    }
+    const setupPlan = [];
+    for (const [leg, ready, legIsA, posMint] of [
+      ["in", rakePositionsReady.in, inIsA, setupRakePosMintIn],
+      ["out", rakePositionsReady.out, !inIsA, setupRakePosMintOut],
+    ] as const) {
+      if (ready) continue;
+      let range;
+      try { range = rakeRange(tick!, tier.tickSpacing, legIsA); }
+      catch { return errResp("No buffered single-sided range at this tick", 409); }
+      const createPool: boolean = !wpSnap.exists && setupPlan.length === 0;
+      const setup = buildInitVaultPosInstruction({
+        user, tier, mintA, mintB, tokenProgramA: tpA, tokenProgramB: tpB, vaultA, vaultB,
+        poolExists: !createPool, legIsA, seedAmount: 100n, ...range, posMint, initialSqrtPriceX64: sqrtPrice,
+      });
+      const { programId, data, keys } = setup.instruction;
+      setupPlan.push({
+        leg, side: legIsA ? "A" : "B", tag: 2, createPool, ...range, programId,
+        seedMint: legIsA ? mintA : mintB, seedRaw: "100", seedSourceAta: keys[23].address,
+        seedDecimals: leg === "in" ? inDec : outDec,
+        permanent: true, payer: user, mintParameter: leg + "RakePosMint",
+        requiredEphemeralSigners: setup.requiredEphemeralSigners,
+        templateOnly: !body.ephemeral?.[leg === "in" ? "inRakePosMint" : "outRakePosMint"] ||
+          (!wpSnap.exists && (!vaultAEph || !vaultBEph)),
+        instruction: { programId, keys, dataBase64: encodeBase64(data) },
+      });
+    }
+    return jsonResp({
+      ok: false, error: "RAKE_SETUP_REQUIRED", setupRequired: true,
+      detail: "LP setup required · " + (wpSnap.exists ? "no eligible frozen rake position" : "new pool") +
+        " · " + setupPlan.map(p => p.side).join(" + ") + " · no swap built",
+      whirlpool: wpAddress, poolExists: wpSnap.exists, rakeVault: RAKE_VAULT_PDA,
+      inputMint, outputMint, tierId: tier.id, rakePositionsReady,
+      snapshotSlot: state.snapshotSlot, tickCurrent: wpSnap.tickCurrent ?? null, tickSpacing: tier.tickSpacing,
+      setupPlan, setupTick: tick, rebuildAfterConfirmation: true, simulated: false,
+    }, 409);
+  }
 
   const buildAttempt = async (maxAccounts: number, onlyDirectRoutes: boolean) => {
     const jupQuote = await fetchJupiterQuote({
@@ -621,27 +640,13 @@ async function handleBuildTx(req: Request, env: Env, ctx?: ExecutionContext): Pr
       throw new Error("Jupiter returned no swapInstruction");
     }
 
-    const expectedSwapOut = BigInt(jupQuote.outAmount);
     const otherAmountThreshold = BigInt(jupQuote.otherAmountThreshold || jupQuote.outAmount);
     const outThresholdLock = calcLockSplit(otherAmountThreshold, outBps);
     const minOut = otherAmountThreshold > outThresholdLock.total
       ? otherAmountThreshold - outThresholdLock.total
       : 0n;
 
-    const priceBPerA = impliedPriceBPerAAtomic(swapIn, expectedSwapOut, inIsA);
-    const initialSqrtPriceX64 = sqrtPriceX64FromPrice(priceBPerA);
-    const tickCurrent = wpSnap.exists && typeof wpSnap.tickCurrent === "number"
-      ? wpSnap.tickCurrent
-      : tickFromPriceBPerAAtomic(priceBPerA);
-
-    const inDefaultRange = inBps > 0 ? singleSidedTickRange(tickCurrent, tier.tickSpacing, inIsA) : undefined;
-    const outDefaultRange = outBps > 0 ? singleSidedTickRange(tickCurrent, tier.tickSpacing, !inIsA) : undefined;
-
-    // Align user range with persistent rake position range when available so tick arrays are shared (fewer accounts/bytes!).
-    const userInPos = posDiscovery.userIn;
-    const userOutPos = posDiscovery.userOut;
-    const rakeInMeta = posDiscovery.rakeIn ?? (inDefaultRange ? dummyRakePosMeta(wpAddress, inDefaultRange.tickLower, inDefaultRange.tickUpper, inDefaultRange.startLo, inDefaultRange.startHi, 40) : undefined);
-    const rakeOutMeta = posDiscovery.rakeOut ?? (outDefaultRange ? dummyRakePosMeta(wpAddress, outDefaultRange.tickLower, outDefaultRange.tickUpper, outDefaultRange.startLo, outDefaultRange.startHi, 70) : undefined);
+    const {userIn: userInPos, userOut: userOutPos, rakeIn: rakeInMeta, rakeOut: rakeOutMeta} = posDiscovery;
 
     const inLeg = inBps > 0 && rakeInMeta
       ? {
@@ -717,13 +722,12 @@ async function handleBuildTx(req: Request, env: Env, ctx?: ExecutionContext): Pr
     const compiledV0 = compileUnsignedTransactionV0(user, recentBlockhash, instructions, lookupTables);
 
     return {
-      jupQuote,
+      jupQuote, minOut,
       builtV2,
       compiledV1,
       compiledV0,
       inLeg,
       outLeg,
-      initialSqrtPriceX64,
       setupCount: setupIxs.length,
       hasCleanup,
       reusedIn: userInPos?.pos ?? null,
@@ -758,150 +762,45 @@ async function handleBuildTx(req: Request, env: Env, ctx?: ExecutionContext): Pr
     result = await buildAttempt(24, false);
   }
 
-  // Optional idempotent Tag 2 `setup` tx(s) when non-flagship pool or rake_vault position is missing.
-  const txs: Array<{
-    role: "setup" | "swap_lock";
-    format: "v1" | "v0";
-    wireBase64: string;
-    bytesLength: number;
-    accountCount: number;
-    exceedsLimit: boolean;
-    exceedsAccountLimit: boolean;
-    requiredEphemeralSigners: Array<{ pubkey: string; role: string }>;
-  }> = [];
-
-  const rakeReadyIn = inBps === 0 || Boolean(posDiscovery.rakeIn);
-  const rakeReadyOut = outBps === 0 || Boolean(posDiscovery.rakeOut);
-  const primaryFormat: "v1" | "v0" = txFormat === "v0" ? "v0" : "v1";
-
-  if (!rakeReadyIn && result.inLeg) {
-    const setupIn = buildInitVaultPosInstruction({
-      user,
-      tier,
-      mintA,
-      mintB,
-      tokenProgramA: tpA,
-      tokenProgramB: tpB,
-      vaultA,
-      vaultB,
-      poolExists: wpSnap.exists,
-      legIsA: inIsA,
-      seedAmount: 100n,
-      tickLower: result.inLeg.tickLower,
-      tickUpper: result.inLeg.tickUpper,
-      startLo: result.inLeg.startLo,
-      startHi: result.inLeg.startHi,
-      posMint: setupRakePosMintIn,
-      initialSqrtPriceX64: result.initialSqrtPriceX64,
-    });
-    const setupWire = primaryFormat === "v0"
-      ? compileUnsignedTransactionV0(user, recentBlockhash, [setupIn.instruction], lookupTables)
-      : compileUnsignedTransactionV1(user, recentBlockhash, [setupIn.instruction], {
-          computeUnitLimit: 800_000,
-          priorityFeeLamports: 10_000n,
-          loadedAccountsDataSizeLimit: 67_108_864,
-        });
-    txs.push({
-      role: "setup",
-      format: primaryFormat,
-      wireBase64: setupWire.wireBase64,
-      bytesLength: setupWire.txBytesLength,
-      accountCount: setupWire.accountCount,
-      exceedsLimit: primaryFormat === "v0" ? (setupWire as { exceedsV0Limit: boolean }).exceedsV0Limit : (setupWire as { exceedsV1Limit: boolean }).exceedsV1Limit,
-      exceedsAccountLimit: setupWire.exceedsAccountLimit,
-      requiredEphemeralSigners: setupIn.requiredEphemeralSigners,
-    });
-  }
-  if (!rakeReadyOut && result.outLeg) {
-    const poolExistsForOut = wpSnap.exists || !rakeReadyIn;
-    const setupOut = buildInitVaultPosInstruction({
-      user,
-      tier,
-      mintA,
-      mintB,
-      tokenProgramA: tpA,
-      tokenProgramB: tpB,
-      vaultA,
-      vaultB,
-      poolExists: poolExistsForOut,
-      legIsA: !inIsA,
-      seedAmount: 100n,
-      tickLower: result.outLeg.tickLower,
-      tickUpper: result.outLeg.tickUpper,
-      startLo: result.outLeg.startLo,
-      startHi: result.outLeg.startHi,
-      posMint: setupRakePosMintOut,
-      initialSqrtPriceX64: result.initialSqrtPriceX64,
-    });
-    const setupWire = primaryFormat === "v0"
-      ? compileUnsignedTransactionV0(user, recentBlockhash, [setupOut.instruction], lookupTables)
-      : compileUnsignedTransactionV1(user, recentBlockhash, [setupOut.instruction], {
-          computeUnitLimit: 800_000,
-          priorityFeeLamports: 10_000n,
-          loadedAccountsDataSizeLimit: 67_108_864,
-        });
-    txs.push({
-      role: "setup",
-      format: primaryFormat,
-      wireBase64: setupWire.wireBase64,
-      bytesLength: setupWire.txBytesLength,
-      accountCount: setupWire.accountCount,
-      exceedsLimit: primaryFormat === "v0" ? (setupWire as { exceedsV0Limit: boolean }).exceedsV0Limit : (setupWire as { exceedsV1Limit: boolean }).exceedsV1Limit,
-      exceedsAccountLimit: setupWire.exceedsAccountLimit,
-      requiredEphemeralSigners: setupOut.requiredEphemeralSigners,
-    });
+  if (outBps && !calcLockSplit(BigInt(result.jupQuote.otherAmountThreshold), outBps).rake331n) {
+    return errResp(tooSmall, 400);
   }
 
+  // Route construction can span several slots. Recheck all selected ranges
+  // now. Simulation still has to check the actual post-swap tick.
+  let snapshotSlot = state.snapshotSlot;
+  let tickCurrent = wpSnap.tickCurrent;
+  if (needsLock) {
+    const updated = await confirmedAccounts(rpcUrls, [wpAddress], snapshotSlot).catch(() => null);
+    if (!updated) return errResp("Unable to recheck the live pool. Refresh the quote.", 503);
+    const live = decodeWhirlpoolAccount(wpAddress, updated.value[0]);
+    if (!live.exists || live.config !== tier.config || live.tickSpacing !== tier.tickSpacing ||
+        live.mintA !== mintA || live.mintB !== mintB || live.vaultA !== vaultA ||
+        live.vaultB !== vaultB || live.tickCurrent === undefined) {
+      return errResp("Whirlpool changed or unavailable. Refresh the quote.", 503);
+    }
+    snapshotSlot = updated.context.slot;
+    tickCurrent = live.tickCurrent;
+    for (const [pos, isA] of [[posDiscovery.rakeIn, inIsA], [posDiscovery.rakeOut, !inIsA],
+        [posDiscovery.userIn, inIsA], [posDiscovery.userOut, !inIsA]] as const) {
+      if (pos && !pickPosition([pos], tickCurrent, tier.tickSpacing, isA)) {
+        return jsonResp({ ok: false, error: "TICK_MOVED", detail: "Pool price moved. Refresh to reselect the lock." }, 409);
+      }
+    }
+  }
+  const primaryFormat = txFormat === "v0" ? "v0" : "v1";
   const swapLockCompiled = primaryFormat === "v0" ? result.compiledV0 : result.compiledV1;
-  txs.push({
-    role: "swap_lock",
-    format: primaryFormat,
-    wireBase64: swapLockCompiled.wireBase64,
-    bytesLength: swapLockCompiled.txBytesLength,
-    accountCount: swapLockCompiled.accountCount,
-    exceedsLimit: primaryFormat === "v0" ? result.compiledV0.exceedsV0Limit : result.compiledV1.exceedsV1Limit,
-    exceedsAccountLimit: swapLockCompiled.exceedsAccountLimit,
-    requiredEphemeralSigners: result.builtV2.requiredEphemeralSigners,
-  });
-
-  // Also emit v0-compiled setup+swap_lock bundle so txFormat==="auto" fallback includes setup txs on non-flagship tiers!
-  const v0Txs: typeof txs = [];
-  if (!rakeReadyIn && result.inLeg) {
-    const setupInV0 = buildInitVaultPosInstruction({
-      user, tier, mintA, mintB, tokenProgramA: tpA, tokenProgramB: tpB, vaultA, vaultB,
-      poolExists: wpSnap.exists, legIsA: inIsA, seedAmount: 100n,
-      tickLower: result.inLeg.tickLower, tickUpper: result.inLeg.tickUpper,
-      startLo: result.inLeg.startLo, startHi: result.inLeg.startHi,
-      posMint: setupRakePosMintIn, initialSqrtPriceX64: result.initialSqrtPriceX64,
-    });
-    const w0 = compileUnsignedTransactionV0(user, recentBlockhash, [setupInV0.instruction], lookupTables);
-    v0Txs.push({
-      role: "setup", format: "v0", wireBase64: w0.wireBase64, bytesLength: w0.txBytesLength,
-      accountCount: w0.accountCount, exceedsLimit: w0.exceedsV0Limit,
-      exceedsAccountLimit: w0.exceedsAccountLimit, requiredEphemeralSigners: setupInV0.requiredEphemeralSigners,
-    });
-  }
-  if (!rakeReadyOut && result.outLeg) {
-    const setupOutV0 = buildInitVaultPosInstruction({
-      user, tier, mintA, mintB, tokenProgramA: tpA, tokenProgramB: tpB, vaultA, vaultB,
-      poolExists: wpSnap.exists || !rakeReadyIn, legIsA: !inIsA, seedAmount: 100n,
-      tickLower: result.outLeg.tickLower, tickUpper: result.outLeg.tickUpper,
-      startLo: result.outLeg.startLo, startHi: result.outLeg.startHi,
-      posMint: setupRakePosMintOut, initialSqrtPriceX64: result.initialSqrtPriceX64,
-    });
-    const w0 = compileUnsignedTransactionV0(user, recentBlockhash, [setupOutV0.instruction], lookupTables);
-    v0Txs.push({
-      role: "setup", format: "v0", wireBase64: w0.wireBase64, bytesLength: w0.txBytesLength,
-      accountCount: w0.accountCount, exceedsLimit: w0.exceedsV0Limit,
-      exceedsAccountLimit: w0.exceedsAccountLimit, requiredEphemeralSigners: setupOutV0.requiredEphemeralSigners,
-    });
-  }
-  v0Txs.push({
-    role: "swap_lock", format: "v0", wireBase64: result.compiledV0.wireBase64,
-    bytesLength: result.compiledV0.txBytesLength, accountCount: result.compiledV0.accountCount,
-    exceedsLimit: result.compiledV0.exceedsV0Limit, exceedsAccountLimit: result.compiledV0.exceedsAccountLimit,
-    requiredEphemeralSigners: result.builtV2.requiredEphemeralSigners,
-  });
+  const swapTx = (format: "v0" | "v1") => {
+    const c = format === "v0" ? result.compiledV0 : result.compiledV1;
+    return {
+      role: "swap_lock", format, wireBase64: c.wireBase64, bytesLength: c.txBytesLength,
+      accountCount: c.accountCount, exceedsAccountLimit: c.exceedsAccountLimit,
+      exceedsLimit: "exceedsV0Limit" in c ? c.exceedsV0Limit : c.exceedsV1Limit,
+      requiredEphemeralSigners: result.builtV2.requiredEphemeralSigners,
+    };
+  };
+  const txs = [swapTx(primaryFormat)];
+  const v0Txs = [swapTx("v0")];
 
   const holosolCharge = inBps > 0 || outBps > 0 ? HOLOSOL_RIDEALONG_LAMPORTS : 0n;
   const holosolCredits = inBps > 0 || outBps > 0 ? HOLOSOL_CREDITS_EST : 0;
@@ -912,18 +811,17 @@ async function handleBuildTx(req: Request, env: Env, ctx?: ExecutionContext): Pr
     expectedSwapOut,
     inLockBps: inBps,
     outLockBps: outBps,
-    poolExists: wpSnap.exists || isFlagship,
-    tickArraysToInit: 0,
+    poolExists: wpSnap.exists,
+    tickArraysToInit: 0, rakeReady: rakePositionsReady,
   });
   // Only charge new user NFT rent for legs NOT reusing an existing locked position!
   const newUserPositions =
     (inBps > 0 && !result.reusedIn ? 1 : 0) +
     (outBps > 0 && !result.reusedOut ? 1 : 0);
-  const estimatedRentLamports = BigInt(newUserPositions) * (3_953_280n + 1_530_000n + 890_000n);
+  const estimatedRentLamports = BigInt(newUserPositions) *
+    (RENT_POSITION_LAMPORTS + RENT_POS_MINT_ATA_LAMPORTS + RENT_LOCK_CONFIG_LAMPORTS);
 
   const routeLabels = extractRouteLabels(result.jupQuote);
-  const inDec = inTok?.decimals ?? 9;
-  const outDec = outTok?.decimals ?? 6;
 
   return jsonResp({
     ok: true,
@@ -942,8 +840,10 @@ async function handleBuildTx(req: Request, env: Env, ctx?: ExecutionContext): Pr
     exceedsV1Limit: result.compiledV1.exceedsV1Limit,
     exceedsV0Limit: result.compiledV0.exceedsV0Limit,
     exceedsAccountLimit: swapLockCompiled.exceedsAccountLimit,
-    poolExists: wpSnap.exists || isFlagship,
-    rakePositionsReady: { in: rakeReadyIn, out: rakeReadyOut },
+    poolExists: wpSnap.exists,
+    inputMint, outputMint, rakePositionsReady, setupRequired: false,
+    snapshotSlot, tickCurrent,
+    rakePositions: { in: posDiscovery.rakeIn, out: posDiscovery.rakeOut },
     reusedPositions: { in: result.reusedIn, out: result.reusedOut },
     legsMask: result.builtV2.legsMask,
     whirlpool: wpAddress,
@@ -955,6 +855,7 @@ async function handleBuildTx(req: Request, env: Env, ctx?: ExecutionContext): Pr
     hasCleanup: result.hasCleanup,
     requiredEphemeralSigners: result.builtV2.requiredEphemeralSigners,
     breakdown: {
+      minOut: result.minOut.toString(),
       grossIn: brk.grossIn.toString(),
       swapIn: brk.swapIn.toString(),
       expectedSwapOut: brk.expectedSwapOut.toString(),

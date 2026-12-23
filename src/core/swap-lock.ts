@@ -78,6 +78,7 @@ export function computeSwapLockBreakdown(params: {
   outLockBps: number;
   poolExists: boolean;
   tickArraysToInit: number;
+  rakeReady?: { in: boolean; out: boolean };
 }): SwapLockQuoteBreakdown {
   const inLock = calcLockSplit(params.grossIn, params.inLockBps);
   const swapIn = params.grossIn - inLock.total;
@@ -86,9 +87,9 @@ export function computeSwapLockBreakdown(params: {
 
   let positionCount = 0;
   if (inLock.userSave > 0n) positionCount += 1;
-  if (inLock.rake331n > 0n) positionCount += 1;
+  if (inLock.rake331n > 0n && !params.rakeReady?.in) positionCount += 1;
   if (outLock.userSave > 0n) positionCount += 1;
-  if (outLock.rake331n > 0n) positionCount += 1;
+  if (outLock.rake331n > 0n && !params.rakeReady?.out) positionCount += 1;
 
   const perPosRent = RENT_POSITION_LAMPORTS + RENT_POS_MINT_ATA_LAMPORTS + RENT_LOCK_CONFIG_LAMPORTS;
   const estimatedRentLamports =

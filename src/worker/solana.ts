@@ -1,3 +1,4 @@
+import { pickPosition } from "../core/rake.ts";
 import {
   ORCA_WHIRLPOOL_PROGRAM_ID,
   SYSTEM_PROGRAM_ID,
@@ -16,7 +17,7 @@ import {
   RAKE_VAULT_PDA,
   type VaultPosMeta,
 } from "../core/swap-lock-v2.ts";
-import { POPULAR_TOKENS } from "../core/tokens.ts";
+import { POPULAR_TOKENS, type OrcaTierConfig } from "../core/tokens.ts";
 import type { RawInstruction } from "../core/txv1.ts";
 import type {
   JupApiInstruction,
@@ -330,7 +331,7 @@ export function decodeWhirlpoolAccount(address: string, acct: RpcAccountInfo | n
   } catch {
     return { exists: false, address };
   }
-  if (bytes.length !== WHIRLPOOL_LEN) {
+  if (bytes.length !== WHIRLPOOL_LEN || ![63,149,209,12,225,128,99,9].every((v,i) => bytes[i] === v)) {
     return { exists: false, address };
   }
   return {
@@ -421,6 +422,13 @@ export async function fetchJupiterQuote(params: {
   const body = (await res.json()) as JupQuoteResponse;
   if (!res.ok || body.error || !body.outAmount) {
     throw new Error(body.error || `Jupiter quote failed (${res.status})`);
+  }
+  if (body.inputMint !== params.inputMint || body.outputMint !== params.outputMint ||
+      body.inAmount !== params.amount.toString() || body.swapMode !== "ExactIn" ||
+      body.slippageBps !== params.slippageBps || !/^[1-9]\d*$/.test(body.otherAmountThreshold) ||
+      !/^[1-9]\d*$/.test(body.outAmount) || BigInt(body.otherAmountThreshold) > BigInt(body.outAmount) ||
+      BigInt(body.otherAmountThreshold) < BigInt(body.outAmount) * BigInt(10_000 - params.slippageBps) / 10_000n) {
+    throw new Error("Jupiter quote does not match the requested swap");
   }
   return body;
 }
@@ -721,11 +729,6 @@ interface FrozenOrcaPos {
 
 const D_POSITION_ACCOUNT = [170, 188, 143, 228, 122, 64, 247, 208];
 
-function isSingleSidedValid(tickLower: number, tickUpper: number, tickCurrent: number, legIsA: boolean): boolean {
-  if (tickLower >= tickUpper) return false;
-  return legIsA ? tickLower > tickCurrent : tickUpper <= tickCurrent;
-}
-
 function toVaultPosMeta(p: FrozenOrcaPos, tickSpacing: number): VaultPosMeta {
   const startLo = tickArrayStartIndex(p.tickLower, tickSpacing);
   const startHi = tickArrayStartIndex(p.tickUpper, tickSpacing);
@@ -742,141 +745,152 @@ function toVaultPosMeta(p: FrozenOrcaPos, tickSpacing: number): VaultPosMeta {
   };
 }
 
-export async function discoverFrozenOrcaPositions(
-  rpcUrls: readonly string[],
-  owner: string,
-  whirlpool: string,
-): Promise<FrozenOrcaPos[]> {
-  try {
-    const res = await rpcRequest<{
-      value: Array<{ pubkey: string; account: RpcAccountInfo }>;
-    }>(
-      rpcUrls,
-      "getTokenAccountsByOwner",
-      [owner, { programId: TOKEN_2022_PROGRAM_ID }, { encoding: "base64", commitment: "confirmed" }],
-      5_000,
-    );
-    const items = res?.value ?? [];
-    const candidateMints: Array<{ posMint: string; posAta: string; pos: string }> = [];
-    for (const item of items) {
-      const b64 = Array.isArray(item.account?.data) ? item.account.data[0] : item.account?.data;
-      if (!b64) continue;
-      const d = decodeBase64(b64);
-      if (d.length < 165) continue;
-      const amount = readU64Le(d, 64);
-      const state = d[108]!;
-      // Orca locked positions hold amount==1 and state==Frozen(2).
-      if (amount !== 1n || state !== 2) continue;
-      const posMint = encodeBase58(d.subarray(0, 32));
-      candidateMints.push({
-        posMint,
-        posAta: item.pubkey || ataAddress(owner, posMint, TOKEN_2022_PROGRAM_ID),
-        pos: positionPda(posMint),
-      });
-      if (candidateMints.length >= 24) break;
-    }
-    if (candidateMints.length === 0) return [];
-
-    const posInfos = await fetchMultipleAccountsSafe(
-      rpcUrls,
-      candidateMints.map((c) => c.pos),
-    );
-    const found: FrozenOrcaPos[] = [];
-    for (let i = 0; i < candidateMints.length; i++) {
-      const info = posInfos[i];
-      if (!info || info.owner !== ORCA_WHIRLPOOL_PROGRAM_ID) continue;
-      const b64 = Array.isArray(info.data) ? info.data[0] : info.data;
-      if (!b64) continue;
-      const pb = decodeBase64(b64);
-      if (pb.length < 96) continue;
-      let discOk = true;
-      for (let k = 0; k < 8; k++) {
-        if (pb[k] !== D_POSITION_ACCOUNT[k]) { discOk = false; break; }
-      }
-      if (!discOk) continue;
-      const pWp = encodeBase58(pb.subarray(8, 40));
-      if (pWp !== whirlpool) continue;
-      const tickLower = readI32Le(pb, 88);
-      const tickUpper = readI32Le(pb, 92);
-      found.push({
-        posMint: candidateMints[i]!.posMint,
-        pos: candidateMints[i]!.pos,
-        posAta: candidateMints[i]!.posAta,
-        whirlpool: pWp,
-        tickLower,
-        tickUpper,
-      });
-    }
-    return found;
-  } catch {
-    return [];
+// Missing accounts and an unavailable RPC have different meanings. Never
+// recommend paying for a new bucket when discovery was incomplete.
+export async function confirmedAccounts(rpcUrls: readonly string[], addresses: string[], minContextSlot?: number) {
+  const res = await rpcRequest<{ context: {slot: number}; value: Array<RpcAccountInfo | null> }>(
+    rpcUrls, "getMultipleAccounts",
+    [addresses, { encoding: "base64", commitment: "confirmed", minContextSlot }], 6000,
+  );
+  if (!Number.isSafeInteger(res?.context?.slot) || res.context.slot < (minContextSlot ?? 0) ||
+      !Array.isArray(res.value) || res.value.length !== addresses.length) {
+    throw new Error("Incomplete account snapshot");
   }
+  return res;
+}
+
+export async function discoverFrozenOrcaPositions(
+  rpcUrls: readonly string[], owner: string, whirlpool: string, minContextSlot?: number,
+): Promise<FrozenOrcaPos[]> {
+  const res = await rpcRequest<{
+    context: { slot: number }; value: Array<{ pubkey: string; account: RpcAccountInfo }>;
+  }>(rpcUrls, "getTokenAccountsByOwner", [
+    owner, { programId: TOKEN_2022_PROGRAM_ID },
+    { encoding: "base64", commitment: "confirmed", minContextSlot, dataSlice: { offset: 0, length: 166 } },
+  ], 5000);
+  if (!Array.isArray(res?.value) || !Number.isSafeInteger(res.context?.slot) ||
+      res.context.slot < (minContextSlot ?? 0)) throw new Error("Incomplete token account snapshot");
+
+  const candidates: Array<Pick<FrozenOrcaPos, "posMint" | "posAta" | "pos">> = [];
+  for (const {pubkey, account} of res.value) {
+    if (account.owner !== TOKEN_2022_PROGRAM_ID) continue;
+    const d = decodeBase64(Array.isArray(account.data) ? account.data[0] : account.data);
+    if (d.length < 165 || (d.length > 165 && d[165] !== 2) ||
+        d[108] !== 2 || readU64Le(d, 64) !== 1n || encodeBase58(d.subarray(32, 64)) !== owner) continue;
+    const posMint = encodeBase58(d.subarray(0, 32));
+    if (pubkey !== ataAddress(owner, posMint, TOKEN_2022_PROGRAM_ID)) continue;
+    candidates.push({ posMint, posAta: pubkey, pos: positionPda(posMint) });
+  }
+
+  const found: FrozenOrcaPos[] = [];
+  // getMultipleAccounts accepts at most 100 keys. A valid replacement can
+  // appear after any number of NFTs belonging to other pools.
+  for (let base = 0; base < candidates.length; base += 100) {
+    const batch = candidates.slice(base, base + 100);
+    const { value } = await confirmedAccounts(rpcUrls, batch.map(c => c.pos), res.context.slot);
+    for (const [i, c] of batch.entries()) {
+      const info = value[i];
+      if (!info || info.owner !== ORCA_WHIRLPOOL_PROGRAM_ID) continue;
+      const d = decodeBase64(Array.isArray(info.data) ? info.data[0] : info.data);
+      if (d.length !== 216 || !D_POSITION_ACCOUNT.every((v, k) => d[k] === v) ||
+          encodeBase58(d.subarray(8, 40)) !== whirlpool ||
+          encodeBase58(d.subarray(40, 72)) !== c.posMint) continue;
+      found.push({ ...c, whirlpool, tickLower: readI32Le(d, 88), tickUpper: readI32Le(d, 92) });
+    }
+  }
+  return found;
 }
 
 export async function resolveRakeAndUserPositions(params: {
   rpcUrls: readonly string[];
-  user: string;
+  user?: string;
   whirlpool: string;
   tickCurrent: number;
   tickSpacing: number;
   inIsA: boolean;
   needIn: boolean;
   needOut: boolean;
+  minContextSlot?: number;
 }): Promise<{
   rakeIn: VaultPosMeta | null;
   rakeOut: VaultPosMeta | null;
   userIn: VaultPosMeta | null;
   userOut: VaultPosMeta | null;
 }> {
-  const inIsA = params.inIsA;
-  const outIsA = !params.inIsA;
-
-  // Fast path: verified flagship WSOL/USDC rake positions (zero scan RPC latency!).
-  let rakeIn: VaultPosMeta | null = null;
-  let rakeOut: VaultPosMeta | null = null;
-  const isFlagship = params.whirlpool === FLAGSHIP_WSOL_USDC.whirlpool;
-  if (isFlagship) {
-    const fA = FLAGSHIP_WSOL_USDC.rakeA;
-    const fB = FLAGSHIP_WSOL_USDC.rakeB;
-    const rInCand = inIsA ? fA : fB;
-    const rOutCand = outIsA ? fA : fB;
-    if (params.needIn && isSingleSidedValid(rInCand.tickLower, rInCand.tickUpper, params.tickCurrent, inIsA)) {
-      rakeIn = rInCand;
-    }
-    if (params.needOut && isSingleSidedValid(rOutCand.tickLower, rOutCand.tickUpper, params.tickCurrent, outIsA)) {
-      rakeOut = rOutCand;
-    }
-  }
-
-  const [rakeScanned, userScanned] = await Promise.all([
-    (!rakeIn && params.needIn) || (!rakeOut && params.needOut)
-      ? discoverFrozenOrcaPositions(params.rpcUrls, RAKE_VAULT_PDA, params.whirlpool)
-      : Promise.resolve([]),
-    params.needIn || params.needOut
-      ? discoverFrozenOrcaPositions(params.rpcUrls, params.user, params.whirlpool)
-      : Promise.resolve([]),
+  const { rpcUrls, user, whirlpool, tickCurrent, tickSpacing, needIn, needOut, inIsA, minContextSlot } = params;
+  const [rakes, users] = await Promise.all([
+    discoverFrozenOrcaPositions(rpcUrls, RAKE_VAULT_PDA, whirlpool, minContextSlot),
+    user ? discoverFrozenOrcaPositions(rpcUrls, user, whirlpool, minContextSlot) : [],
   ]);
-
-  if (!rakeIn && params.needIn) {
-    const hit = rakeScanned.find((p) => isSingleSidedValid(p.tickLower, p.tickUpper, params.tickCurrent, inIsA));
-    if (hit) rakeIn = toVaultPosMeta(hit, params.tickSpacing);
-  }
-  if (!rakeOut && params.needOut) {
-    const hit = rakeScanned.find((p) => isSingleSidedValid(p.tickLower, p.tickUpper, params.tickCurrent, outIsA));
-    if (hit) rakeOut = toVaultPosMeta(hit, params.tickSpacing);
-  }
-
-  const uInHit = params.needIn
-    ? userScanned.find((p) => isSingleSidedValid(p.tickLower, p.tickUpper, params.tickCurrent, inIsA))
-    : undefined;
-  const uOutHit = params.needOut
-    ? userScanned.find((p) => isSingleSidedValid(p.tickLower, p.tickUpper, params.tickCurrent, outIsA))
-    : undefined;
-
+  const select = (positions: FrozenOrcaPos[], isA: boolean) => {
+    const hit = pickPosition(positions, tickCurrent, tickSpacing, isA);
+    return hit && toVaultPosMeta(hit, tickSpacing);
+  };
   return {
-    rakeIn,
-    rakeOut,
-    userIn: uInHit ? toVaultPosMeta(uInHit, params.tickSpacing) : null,
-    userOut: uOutHit ? toVaultPosMeta(uOutHit, params.tickSpacing) : null,
+    rakeIn: needIn ? select(rakes, inIsA) : null,
+    rakeOut: needOut ? select(rakes, !inIsA) : null,
+    userIn: needIn ? select(users, inIsA) : null,
+    userOut: needOut ? select(users, !inIsA) : null,
+  };
+}
+
+export function decodeMint(account: RpcAccountInfo | null) {
+  if (!account || ![TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID].includes(account.owner)) {
+    throw new Error("Missing or unsupported mint");
+  }
+  const d = decodeBase64(Array.isArray(account.data) ? account.data[0] : account.data);
+  // A Token-2022 account with extensions carries an account-type byte after
+  // the padded SPL base. A token account is not a mint.
+  if (d[45] !== 1 || (d.length !== 82 &&
+      !(account.owner === TOKEN_2022_PROGRAM_ID && d.length > 165 && d[165] === 1))) {
+    throw new Error("Expected an initialized mint");
+  }
+  return { program: account.owner, decimals: d[44] };
+}
+
+// Quotes and builds must use the same pool, mints, side and range checks.
+// An RPC error must never be interpreted as permission to create a pool.
+export async function lockState(params: {
+  rpcUrls: readonly string[];
+  whirlpool: string;
+  tier: OrcaTierConfig;
+  mintA: string;
+  mintB: string;
+  inIsA: boolean;
+  inBps: number;
+  outBps: number;
+  user?: string;
+}) {
+  const { rpcUrls, whirlpool, tier, mintA, mintB, inIsA, inBps, outBps, user } = params;
+  const { context, value: [pool, a, b] } = await confirmedAccounts(rpcUrls, [whirlpool, mintA, mintB]);
+  const tokenA = decodeMint(a);
+  const tokenB = decodeMint(b);
+  const wpSnap = decodeWhirlpoolAccount(whirlpool, pool);
+  const needsLock = inBps > 0 || outBps > 0;
+  if (needsLock) {
+    if (wpSnap.exists) {
+      if (wpSnap.config !== tier.config || wpSnap.tickSpacing !== tier.tickSpacing ||
+          wpSnap.mintA !== mintA || wpSnap.mintB !== mintB || wpSnap.tickCurrent === undefined ||
+          !wpSnap.vaultA || !wpSnap.vaultB) throw new Error("Whirlpool pair or tier changed");
+    } else if (whirlpool === FLAGSHIP_WSOL_USDC.whirlpool || pool !== null) {
+      throw new Error("Invalid Whirlpool account");
+    }
+  }
+  const posDiscovery = needsLock && wpSnap.exists
+    ? await resolveRakeAndUserPositions({
+        rpcUrls, user, whirlpool, tickCurrent: wpSnap.tickCurrent!, tickSpacing: tier.tickSpacing,
+        inIsA, needIn: inBps > 0, needOut: outBps > 0, minContextSlot: context.slot,
+      })
+    : { rakeIn: null, rakeOut: null, userIn: null, userOut: null };
+  const rakePositionsReady = {
+    in: inBps === 0 || Boolean(posDiscovery.rakeIn),
+    out: outBps === 0 || Boolean(posDiscovery.rakeOut),
+  };
+  const [input, output] = inIsA ? [tokenA, tokenB] : [tokenB, tokenA];
+  return {
+    snapshotSlot: context.slot, wpSnap, posDiscovery, rakePositionsReady, needsLock,
+    setupRequired: !rakePositionsReady.in || !rakePositionsReady.out,
+    inTokenProgram: input.program, outTokenProgram: output.program,
+    inDec: input.decimals, outDec: output.decimals,
   };
 }

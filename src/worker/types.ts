@@ -160,6 +160,9 @@ export interface QuotePayload {
   tier: OrcaTierConfig;
   whirlpool: string;
   poolExists: boolean;
+  snapshotSlot: number;
+  rakePositionsReady: { in: boolean; out: boolean };
+  setupRequired: boolean;
   tickCurrent: number | null;
   inRange: { tickLower: number; tickUpper: number } | null;
   outRange: { tickLower: number; tickUpper: number } | null;

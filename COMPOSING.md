@@ -121,7 +121,12 @@ Measured from `/Users/stacc/wp2/programs/whirlpool/src` and verified live on Aga
 - **`v0 (0x80)` + Static ALT `cKNjtdLXw8fTxxcoxom9h2rbAT5UkTMdwg6QbamJnvE`:**
   - Compiled via zero-dep `src/core/txv0.ts` (verified byte-for-byte vs `@solana/web3.js` `TransactionMessage.compileToV0Message`).
   - If a Jupiter route pushes `v0 > 1,232 B`, automatically re-quote with `maxAccounts=14` / `onlyDirectRoutes=true`.
-  - Non-flagship tiers prepend Tag `2` `setup` txs inside `v0Txs[]` (user signs once via `signAllTransactions`!).
+- **Check each requested lock leg** in `GET /api/quote` and again in `POST /api/build-tx`. The builder discovers frozen Token-2022 positions at confirmed slots. A requires `lower > tick` and B requires `upper < tick`. Equality on B is intentionally excluded to allow for price movement.
+  - A ready build returns one Tag 3 swap per encoding. Verify the leg mask and simulate the selected wire against the current pool before any approval.
+  - HTTP 409 `RAKE_SETUP_REQUIRED` returns a separate unsigned Tag 2 `setupPlan[]`, with no swap wire. The plan describes the payer, seed, permanent destination, signer roles and exact instruction accounts. A template uses simulation-only placeholder addresses. Fresh public keys for the position mint and any new vaults are required before rebuilding. Account rent and network fees are additional to the seed. Verify the source ATA and simulate again before any separate approval. Refresh the quote and rebuild after confirmation.
+  - HTTP 409 `TICK_MOVED` means the selected range expired during routing. Refresh the quote. An unavailable snapshot cannot justify new setup.
+  - Error 16 can mean an absent or invalid position account. A stale range on an otherwise valid position gives error 19. Preserve the requested lock in either case.
+  - `npm run verify:rake` runs the bundled Worker against public mainnet data and checks unsigned simulations only. For a missing B it compares the Tag 2 seed to a combined Tag 2 and Tag 3 simulation, verifies frozen NFTs and increased liquidity, then checks that the new accounts remain absent.
 - **Holosol ridealong ix (when locking):** append top-level `SystemProgram::transfer(user -> EimgziyPcdpPeQArPdAf1FBLh8G4Mtw8payWdEaXn7cv, 100_000)` → post-confirm `POST https://holosol.xyz/x402/claim` `{"chain":"solana","txSig":"<sig>"}`.
 
 ---
