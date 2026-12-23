@@ -13,12 +13,14 @@ import { DEFAULT_TIER } from "../src/core/tokens.ts";
 import { compileUnsignedTransactionV1 } from "../src/core/txv1.ts";
 import {
   fetchJupiterQuoteBestFit, fetchJupiterSwapInstructions, jupIxToRaw, makeHolosolRidealongIx,
-  confirmedAccounts, DEFAULT_RPC_FALLBACKS, HOLOSOL_TREASURY, rpcRequest,
+  confirmedAccounts, DEFAULT_RPC_FALLBACKS, QUOTE_ACCOUNT_RPC, HOLOSOL_TREASURY, rpcRequest,
 } from "../src/worker/solana.ts";
 
 const nativeFetch = globalThis.fetch;
 globalThis.fetch = (url, init = {}) => {
-  if (!DEFAULT_RPC_FALLBACKS.includes(url)) {
+  if (url === QUOTE_ACCOUNT_RPC) {
+    assert.ok(["getMultipleAccounts", "getTokenAccountsByOwner"].includes(JSON.parse(init.body).method));
+  } else if (!DEFAULT_RPC_FALLBACKS.includes(url)) {
     const u = new URL(url);
     assert.equal(u.origin, "https://lite-api.jup.ag");
     assert.ok(["/price/v3", "/swap/v1/quote", "/swap/v1/swap-instructions"].includes(u.pathname));

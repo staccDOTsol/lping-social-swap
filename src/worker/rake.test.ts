@@ -10,7 +10,7 @@ import { randomPlaceholderPubkey } from "../core/swap-lock.ts";
 import { FLAGSHIP_WSOL_USDC as F, RAKE_VAULT_PDA } from "../core/swap-lock-v2.ts";
 import { DEFAULT_TIER } from "../core/tokens.ts";
 import {
-  confirmedAccounts, decodeMint, decodeWhirlpoolAccount, discoverFrozenOrcaPositions,
+  rpcRequest, DEFAULT_RPC_FALLBACKS, QUOTE_ACCOUNT_RPC, confirmedAccounts, decodeMint, decodeWhirlpoolAccount, discoverFrozenOrcaPositions,
   fetchJupiterQuote, lockState, resolveRakeAndUserPositions,
 } from "./solana.ts";
 
@@ -190,6 +190,8 @@ test("build endpoint withholds missing B, adopts a later replacement, and reject
   let available = false;
   let drift = false;
   let unavailable = false;
+  const quoteReads: string[] = [];
+  let quoteDown = false;
   const positions = new Map([
     [F.rakeB.pos as string, account(position(F.rakeB.posMint, -443520, -28416))],
     [positionPda(replacement), account(position(replacement))],
@@ -206,6 +208,10 @@ test("build endpoint withholds missing B, adopts a later replacement, and reject
       setupInstructions: [], swapInstruction: { programId: randomPlaceholderPubkey(20), accounts: [], data: "AA==" },
     });
     const { method, params: [keys] } = JSON.parse(init.body as string);
+    if (url === QUOTE_ACCOUNT_RPC) {
+      quoteReads.push(method);
+      if (quoteDown) return new Response(null, {status: 429});
+    }
     if (method === "getAccountInfo") return Response.json({ result: reply(null) });
     if (method === "getLatestBlockhash") return Response.json({ result: reply({ blockhash: F.mintA }) });
     if (method === "getTokenAccountsByOwner") {
@@ -229,6 +235,22 @@ test("build endpoint withholds missing B, adopts a later replacement, and reject
     }
     return { status: result.status, json };
   }
+  const quote = () => worker.fetch(new Request("https://jup.lping.fun/api/quote?" +
+    new URLSearchParams({ inputMint: F.mintB, outputMint: F.mintA, amount: "100000",
+      inBps: "45", outBps: "0", slippageBps: "50" })), {}, {});
+  assert.ok(!(DEFAULT_RPC_FALLBACKS as readonly string[]).includes(QUOTE_ACCOUNT_RPC));
+  for (const rateLimited of [false, true]) {
+    quoteDown = rateLimited;
+    const res = await quote();
+    assert.equal(res.status, 200);
+    const result = await res.json();
+    assert.equal(result.setupRequired, true);
+    assert.equal(result.rakePositionsReady.in, false);
+    assert.equal(result.wireBase64, undefined);
+  }
+  assert.ok(quoteReads.includes("getMultipleAccounts") && quoteReads.includes("getTokenAccountsByOwner"));
+  assert.ok(quoteReads.every(m => ["getMultipleAccounts", "getTokenAccountsByOwner"].includes(m)));
+  const beforeBuild = quoteReads.length;
   const missing = await request();
   assert.equal(missing.status, 409);
   assert.equal(missing.json.error, "RAKE_SETUP_REQUIRED");
@@ -253,4 +275,24 @@ test("build endpoint withholds missing B, adopts a later replacement, and reject
   const offline = await request();
   assert.equal(offline.status, 503);
   assert.ok(!offline.json.setupPlan);
+  assert.equal(quoteReads.length, beforeBuild);
+  assert.equal((await quote()).status, 503);
+});
+
+test("quote reader bounds lag retries, enforces the slot floor and refuses other methods", async t => {
+  let calls = 0;
+  let status = 200;
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    calls++;
+    const {params} = JSON.parse(init.body as string);
+    assert.equal(params[1].minContextSlot, 100);
+    return Response.json({error:{code:-32016}}, {status});
+  });
+  await assert.rejects(confirmedAccounts([QUOTE_ACCOUNT_RPC], [F.whirlpool], 100));
+  assert.equal(calls, 2);
+  status = 429;
+  await assert.rejects(confirmedAccounts([QUOTE_ACCOUNT_RPC], [F.whirlpool], 100));
+  assert.equal(calls, 3);
+  await assert.rejects(rpcRequest(QUOTE_ACCOUNT_RPC, "getBalance", []), /account reads only/);
+  assert.equal(calls, 3);
 });

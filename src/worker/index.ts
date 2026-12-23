@@ -61,7 +61,7 @@ import { readLockEvidence, type RpcTxResult } from "./receipt.ts";
 import { renderFaviconSvg, renderOgSvg } from "./og.ts";
 import {
   ALLOWED_RPC_METHODS,
-  DEFAULT_RPC_FALLBACKS,
+  DEFAULT_RPC_FALLBACKS, QUOTE_ACCOUNT_RPC,
   HOLOSOL_CLAIM_URL,
   HOLOSOL_CREDITS_EST,
   HOLOSOL_RIDEALONG_LAMPORTS,
@@ -109,10 +109,10 @@ function normalizeVariant(v: string | undefined): Variant {
   return "jup";
 }
 
-function getRpcUrls(env: Env): string[] {
+function getRpcUrls(env: Env, quoteOnly = false): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
-  for (const candidate of [env.RPC_URL, env.SOLANA_RPC_URL, ...DEFAULT_RPC_FALLBACKS]) {
+  for (const candidate of [env.RPC_URL, env.SOLANA_RPC_URL, quoteOnly ? QUOTE_ACCOUNT_RPC : undefined, ...DEFAULT_RPC_FALLBACKS]) {
     const trimmed = candidate?.trim();
     if (trimmed && trimmed.startsWith("https://") && !seen.has(trimmed)) {
       seen.add(trimmed);
@@ -316,7 +316,7 @@ async function handleQuote(url: URL, env: Env): Promise<Response> {
 
   const { mintA, mintB, xIsA: inIsA } = orderWhirlpoolMints(inputMint, outputMint);
   const wpAddress = whirlpoolPda(tier.config, mintA, mintB, tier.feeTierIndex);
-  const rpcUrls = getRpcUrls(env);
+  const rpcUrls = getRpcUrls(env, true);
 
   const [jupQuote, state, priceData] = await Promise.all([
     fetchJupiterQuoteBestFit({ inputMint, outputMint, amount: swapIn, slippageBps }),

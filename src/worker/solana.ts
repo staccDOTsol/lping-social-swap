@@ -43,6 +43,9 @@ export const HOLOSOL_TRIAL_METHODS = new Set<string>([
   "getBalance",
   "getAccountInfo",
 ]);
+// The keyless Pocket endpoint is for quote account snapshots only. Keep it
+// out of build, broadcast, pooled RPC, receipt and wallet paths.
+export const QUOTE_ACCOUNT_RPC = "https://solana.api.pocket.network";
 export const DEFAULT_RPC_FALLBACKS = [
   PUBLICNODE_SOLANA_RPC,
   ALT_PUBLIC_SOLANA_RPC,
@@ -176,8 +179,12 @@ export async function rpcRequest<T>(
 ): Promise<T> {
   const candidates = typeof rpcUrls === "string" ? [rpcUrls] : rpcUrls;
   let lastErr: Error | null = null;
+  let retriedIndex = false;
   for (let i = 0; i < candidates.length; i++) {
     const rpcUrl = candidates[i]!;
+    if (rpcUrl === QUOTE_ACCOUNT_RPC && method !== "getMultipleAccounts" && method !== "getTokenAccountsByOwner") {
+      throw new Error("Quote RPC supports account reads only");
+    }
     const hasNext = i < candidates.length - 1;
     try {
       const res = await fetchWithTimeout(
@@ -205,6 +212,15 @@ export async function rpcRequest<T>(
       }
       const data = (await res.json()) as { result?: T; error?: { code?: number; message?: string } };
       if (data.error) {
+        // Some public nodes lack the owner index or lag minContextSlot.
+        // One fresh read with the same slot floor. Never repeat a rate limit.
+        if (rpcUrl === QUOTE_ACCOUNT_RPC && !retriedIndex &&
+            (data.error.code === -32010 || data.error.code === -32016)) {
+          retriedIndex = true;
+          await new Promise(resolve => setTimeout(resolve, 250));
+          i--;
+          continue;
+        }
         const err = new Error(`RPC ${method} error: ${data.error.message ?? JSON.stringify(data.error)}`);
         if (hasNext && isRetryableRpcError(data.error.code, data.error.message)) {
           lastErr = err;
