@@ -1400,14 +1400,17 @@ button {
     font-size: 12px;
     gap: 4px;
   }
-  .arena-engine-body,
-  .arena-well,
-  .arena-slider-box {
+  .arena-engine-body {
     gap: 6px;
   }
   .arena-well,
   .arena-slider-box {
-    padding: 8px 9px;
+    padding: 6px 9px;
+    gap: 4px;
+  }
+  .arena-slider-sub {
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
   .arena-slider-head,
   .arena-slider-sub {
@@ -1425,10 +1428,15 @@ button {
     gap: 1px;
   }
   .arena-top {
-    margin-bottom: 8px;
+    gap: 6px;
+    margin-bottom: 6px;
+  }
+  .arena-tier-picker:not([open]) summary {
+    margin-bottom: 0;
   }
   .arena-wire-row {
-    padding: 6px 8px;
+    padding: 4px 8px;
+    gap: 3px;
   }
   .arena-disclosure {
     gap: 2px 6px;
@@ -1444,6 +1452,29 @@ button {
   }
 }
 
+@media (min-width: 365px) and (max-width: 520px) {
+  .arena-kpi {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    align-items: baseline;
+    column-gap: 4px;
+    padding-inline: 6px;
+  }
+  .arena-kpi-label {
+    font-size: 11px;
+    white-space: normal;
+    text-wrap: balance;
+  }
+  .arena-kpi-val {
+    font-size: 13.5px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .arena-kpi-sub {
+    grid-column: 1 / -1;
+  }
+}
+
 @media (max-width: 400px) {
   .arena-live-pill {
     display: none;
@@ -1454,6 +1485,19 @@ button {
   }
   .arena-kpi-sub,
   .arena-kpi-label {
+    line-height: 1.25;
     white-space: normal;
+  }
+}
+
+@media (max-width: 364px) {
+  .arena-slider-head {
+    gap: 2px;
+  }
+  .arena-slider-box {
+    padding-inline: 6px;
+  }
+  .arena-slider-val {
+    font-size: 12px;
   }
 }

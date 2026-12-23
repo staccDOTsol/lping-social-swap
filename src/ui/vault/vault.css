@@ -1690,3 +1690,23 @@ select {
     white-space: normal;
   }
 }
+
+@media (max-width: 365px) {
+  .vault-stat-pills {
+    gap: 4px;
+  }
+  .vault-stat-pill {
+    padding: 5px 8px;
+    gap: 4px;
+  }
+  .vault-swap-card {
+    padding: 10px;
+    gap: 6px;
+  }
+  .vault-disclosure-row {
+    gap: 2px 4px;
+  }
+  .vault-status-box {
+    padding: 7px 9px;
+  }
+}
