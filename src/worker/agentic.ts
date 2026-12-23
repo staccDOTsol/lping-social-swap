@@ -52,7 +52,7 @@ export function renderLlmsTxt(variant: Variant, full = false): string {
 
   const core = `# lping.fun (${variant}) — Swap & Lock Forever on Orca
 
-> Atomic Solana swap-and-lock frontend + Worker API powered by upgraded \`lp-zap\` (\`${LP_ZAP_PROGRAM_ID}\`, SBPFv3), \`12Nq\` Orca Whirlpool dynamic fee tiers (382 live / 384 indexed configs, 1,832 pools), real wallet-owned permanently-locked Orca Token-2022 position NFTs, persistent \`["rake_vault"]\` 10% savings rake for \`331n\`, pooled Holosol x402 v2 RPC funding, and multimodal \`TransactionV1 (0x81)\` / \`TransactionV0 (0x80)+ALT\`.
+> Atomic Solana swap-and-lock frontend + Worker API powered by upgraded \`lp-zap\` (\`${LP_ZAP_PROGRAM_ID}\`, SBPFv3), \`12Nq\` Orca Whirlpool dynamic fee tiers (382 of 384 configs as of 2026-12-20, 1,832 pools), real wallet-owned permanently-locked Orca Token-2022 position NFTs, persistent \`["rake_vault"]\` 10% savings rake for \`331n\`, pooled Holosol x402 v2 RPC funding, and multimodal \`TransactionV1 (0x81)\` / \`TransactionV0 (0x80)+ALT\`.
 
 ## Canonical Network
 - Active variant: ${o}
@@ -157,7 +157,7 @@ export function buildAgentCard(variant: Variant) {
   const o = siteOrigin(variant);
   return {
     name: `lping-${variant}`,
-    description: "Solana atomic swap-and-lock service (0.45% IN + 0.45% OUT forever on Orca 12Nq Whirlpools, 10% rake to 331n, pooled Holosol x402 v2 RPC).",
+    description: "Solana atomic swap-and-lock service (0.45% IN + 0.45% OUT forever on Orca 12Nq Whirlpools, 10% of locks to the rake vault, pooled Holosol x402 v2 RPC).",
     url: o,
     version: "1.0.0",
     provider: { organization: "lping.fun", url: "https://lping.fun" },
@@ -169,7 +169,7 @@ export function buildAgentCard(variant: Variant) {
       {
         id: "lping_state",
         name: "Get Live State & Leaderboard",
-        description: "Fetch live Jupiter prices, verified 12Nq fee tiers, shared SavingsHub totals/leaderboard/recentLocks, and aggregate RPC pool stats.",
+        description: "Fetch live Jupiter prices, verified 12Nq fee tiers, shared recorded receipts and house activity (wallets do not establish distinct users), and aggregate RPC pool stats.",
         tags: ["solana", "orca", "prices", "leaderboard"],
       },
       {
@@ -203,7 +203,7 @@ export function buildAgentCard(variant: Variant) {
 export const MCP_TOOLS = [
   {
     name: "lping_state",
-    description: "Get live Jupiter v3 prices, 6 verified 12Nq Orca tiers, shared SavingsHub totals/leaderboard/recentLocks, and aggregate Holosol RPC pool stats.",
+    description: "Get live Jupiter v3 prices, 12Nq Orca tier snapshot (2026-12-20), shared recorded receipts and house activity (wallets do not establish distinct users), and aggregate Holosol RPC pool stats.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
   {

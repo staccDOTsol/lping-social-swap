@@ -1,3 +1,4 @@
+import { isHouse } from "../core/uptake.ts";
 import { rakeRange, pickPosition } from "../core/rake.ts";
 import {
   LP_ZAP_PROGRAM_ID,
@@ -19,9 +20,7 @@ import {
   DEFAULT_IN_LOCK_BPS,
   DEFAULT_OUT_LOCK_BPS,
   MAX_LOCK_BPS,
-  RENT_POSITION_LAMPORTS,
-  RENT_POS_MINT_ATA_LAMPORTS,
-  RENT_LOCK_CONFIG_LAMPORTS,
+  RENT_POSITION_LAMPORTS, RENT_POS_MINT_ATA_LAMPORTS, RENT_LOCK_CONFIG_LAMPORTS,
   calcLockSplit,
   computeSwapLockBreakdown,
   isValidPubkey,
@@ -58,6 +57,7 @@ import {
   renderSitemapXml,
 } from "./agentic.ts";
 import { SavingsHub } from "./hub.ts";
+import { readLockEvidence, type RpcTxResult } from "./receipt.ts";
 import { renderFaviconSvg, renderOgSvg } from "./og.ts";
 import {
   ALLOWED_RPC_METHODS,
@@ -81,8 +81,6 @@ import {
   fetchWithTimeout,
   jupIxToRaw,
   makeHolosolRidealongIx,
-  parseLegsMaskFromLogs,
-  parseSwapAndLockIxData,
   lockState,
   rpcProxyWithFailover,
   rpcRequest,
@@ -245,6 +243,7 @@ function impliedPriceBPerAAtomic(swapIn: bigint, swapOut: bigint, inIsA: boolean
 
 function emptyHubSummary(): HubSummary {
   return {
+    available: false,
     totalLockedUsd: 0,
     totalRakeUsd: 0,
     totalLocks: 0,
@@ -264,7 +263,10 @@ async function fetchHubSummary(env: Env): Promise<HubSummary> {
     const stub = getHubStub(env);
     const res = await stub.fetch("https://hub.internal/summary");
     if (!res.ok) return emptyHubSummary();
-    return (await res.json()) as HubSummary;
+    const data = await res.json() as HubSummary;
+    if (!Array.isArray(data?.leaderboard) || !Array.isArray(data?.recentLocks) ||
+        !Number.isSafeInteger(data.totalLocks) || !Number.isSafeInteger(data.uniqueSavers)) return emptyHubSummary();
+    return { ...data, available: true };
   } catch {
     return emptyHubSummary();
   }
@@ -278,7 +280,7 @@ function estimateTxBytes(inBps: number, outBps: number, poolExists: boolean, rou
   else if (inBps > 0 || outBps > 0) bytes += 640;
   if (!poolExists && (inBps > 0 || outBps > 0)) bytes += 260;
   bytes += Math.max(1, routeHops) * 260;
-  return Math.min(V1_MAX_TX_BYTES, bytes);
+  return bytes;
 }
 
 async function handleQuote(url: URL, env: Env): Promise<Response> {
@@ -370,7 +372,14 @@ async function handleQuote(url: URL, env: Env): Promise<Response> {
   const routeLabels = extractRouteLabels(jupQuote);
   const impactNum = Number(jupQuote.priceImpactPct ?? "0");
 
+  const missing = [
+    !rakePositionsReady.in && (findToken(inputMint)?.symbol ?? shortAddr(inputMint)),
+    !rakePositionsReady.out && (findToken(outputMint)?.symbol ?? shortAddr(outputMint)),
+  ].filter(Boolean);
   const payload: QuotePayload = {
+    setupReason: !setupRequired ? undefined : !wpSnap.exists
+      ? "LP pool setup required · No swap or signature."
+      : missing.join(" + ") + " lock needs a new rake position. Nothing signed.",
     ok: true,
     source: "jupiter-v1",
     inputMint,
@@ -910,33 +919,6 @@ async function handleBuildTx(req: Request, env: Env, ctx?: ExecutionContext): Pr
   });
 }
 
-interface RpcTxResult {
-  slot?: number;
-  blockTime?: number | null;
-  meta?: {
-    err?: unknown;
-    logMessages?: string[];
-    loadedAddresses?: { writable?: string[]; readonly?: string[] };
-    preTokenBalances?: Array<{ accountIndex: number; mint: string; owner?: string; uiTokenAmount?: { amount?: string; decimals?: number } }>;
-    postTokenBalances?: Array<{ accountIndex: number; mint: string; owner?: string; uiTokenAmount?: { amount?: string; decimals?: number } }>;
-  } | null;
-  transaction?: {
-    message?: {
-      accountKeys?: Array<string | { pubkey: string }>;
-      instructions?: Array<{ programId?: string; programIdIndex?: number; accounts?: Array<string | number>; data?: string }>;
-    };
-  };
-}
-
-function getTxAccountKeys(tx: RpcTxResult): string[] {
-  const base = (tx.transaction?.message?.accountKeys ?? []).map((k) =>
-    typeof k === "string" ? k : k.pubkey,
-  );
-  const loadedW = tx.meta?.loadedAddresses?.writable ?? [];
-  const loadedR = tx.meta?.loadedAddresses?.readonly ?? [];
-  return [...base, ...loadedW, ...loadedR];
-}
-
 async function handleRecordLock(req: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
   let body: { sig?: unknown; variant?: unknown; tierId?: unknown };
   try {
@@ -965,7 +947,7 @@ async function handleRecordLock(req: Request, env: Env, ctx?: ExecutionContext):
       existing.receipt && existing.receipt.inMint && existing.receipt.outMint &&
       existing.receipt.inSymbol && existing.receipt.outSymbol,
     );
-    if (existing.exists && existing.receipt && complete) {
+    if (existing.exists && existing.receipt && complete && existing.receipt.verifiedDeposits) {
       return jsonResp({ ok: true, deduped: true, receipt: existing.receipt });
     }
   }
@@ -997,90 +979,16 @@ async function handleRecordLock(req: Request, env: Env, ctx?: ExecutionContext):
     return errResp("transaction failed on-chain (meta.err !== null)", 400);
   }
 
-  const expectedProg = env.LP_ZAP_PROGRAM || LP_ZAP_PROGRAM_ID;
-  const accountKeys = getTxAccountKeys(tx);
-  if (!accountKeys.includes(expectedProg)) {
-    return errResp(`transaction does not reference ${expectedProg}`, 400);
+  let evidence: ReturnType<typeof readLockEvidence>;
+  try {
+    evidence = readLockEvidence(tx, sig, env.LP_ZAP_PROGRAM || LP_ZAP_PROGRAM_ID);
+  } catch (e) {
+    return errResp(e instanceof Error ? e.message : "unverifiable lock receipt", 400);
   }
-
-  const ixs = tx.transaction?.message?.instructions ?? [];
-  const zapIx = ixs.find((ix) => {
-    const pid = ix.programId ?? (typeof ix.programIdIndex === "number" ? accountKeys[ix.programIdIndex] : undefined);
-    return pid === expectedProg;
-  });
-  if (!zapIx) {
-    return errResp(`transaction did not invoke ${expectedProg}`, 400);
-  }
-
-  const parsedIx = typeof zapIx.data === "string" ? parseSwapAndLockIxData(zapIx.data) : null;
-  if (!parsedIx) {
-    return errResp("transaction instruction is not a valid swap_and_lock (tag 1 or 3) call", 400);
-  }
-  if (parsedIx.inBps === 0 && parsedIx.outBps === 0 && (parsedIx.flags & 0x08) === 0) {
-    return errResp("0/0 swap locks zero tokens and is not recorded as a lock", 400);
-  }
-  const legsMask =
-    parseLegsMaskFromLogs(tx.meta.logMessages) ??
-    (parsedIx.tag === 3
-      ? (parsedIx.inBps > 0 ? 0x01 | 0x08 : 0) |
-        (parsedIx.outBps > 0 ? 0x02 | 0x08 : 0) |
-        ((parsedIx.flags & 0x08) !== 0 ? 0x04 | 0x08 : 0)
-      : undefined);
-
-  const ixAccountAddr = (ref: string | number | undefined): string => {
-    if (typeof ref === "string") return ref;
-    if (typeof ref === "number") return accountKeys[ref] ?? "";
-    return "";
-  };
-  const ixAccounts = (zapIx.accounts ?? []).map(ixAccountAddr);
-  const wallet = ixAccounts[0] || accountKeys[0] || "";
-  const userAtaInAddr = ixAccounts[parsedIx.userAtaInIdx] ?? "";
-  const userAtaOutAddr = ixAccounts[parsedIx.userAtaOutIdx] ?? "";
-  const whirlpool = parsedIx.whirlpoolIdx !== null ? (ixAccounts[parsedIx.whirlpoolIdx] ?? "") : "";
-
-  const preMap = new Map<number, { mint: string; amount: bigint; decimals: number }>();
-  for (const b of tx.meta.preTokenBalances ?? []) {
-    preMap.set(b.accountIndex, {
-      mint: b.mint,
-      amount: BigInt(b.uiTokenAmount?.amount ?? "0"),
-      decimals: b.uiTokenAmount?.decimals ?? 0,
-    });
-  }
-  const postMap = new Map<number, { mint: string; amount: bigint; decimals: number }>();
-  for (const b of tx.meta.postTokenBalances ?? []) {
-    postMap.set(b.accountIndex, {
-      mint: b.mint,
-      amount: BigInt(b.uiTokenAmount?.amount ?? "0"),
-      decimals: b.uiTokenAmount?.decimals ?? 0,
-    });
-  }
-
-  const inAtaKeyIdx = accountKeys.indexOf(userAtaInAddr);
-  const outAtaKeyIdx = accountKeys.indexOf(userAtaOutAddr);
-  const inBal = postMap.get(inAtaKeyIdx) ?? preMap.get(inAtaKeyIdx);
-  const outBal = postMap.get(outAtaKeyIdx) ?? preMap.get(outAtaKeyIdx);
-  // Closed temp wSOL ATAs are absent from preTokenBalances/postTokenBalances; derive mints straight from OrcaCommon(V2)!
-  const inIsA = (parsedIx.flags & 0x02) !== 0;
-  const ixMintA = parsedIx.mintAIdx !== null ? (ixAccounts[parsedIx.mintAIdx] ?? "") : "";
-  const ixMintB = parsedIx.mintBIdx !== null ? (ixAccounts[parsedIx.mintBIdx] ?? "") : "";
-  const inMint = inBal?.mint || (inIsA ? ixMintA : ixMintB) || "";
-  const outMint = outBal?.mint || (inIsA ? ixMintB : ixMintA) || "";
-  const inDec = inBal?.decimals ?? findToken(inMint)?.decimals ?? 9;
-  const outDec = outBal?.decimals ?? findToken(outMint)?.decimals ?? 6;
-
-  // Estimate swap output truthfully from user's pre/post out-ATA delta:
-  // netDelta = swapOut - floor(swapOut * outBps / 10000) => swapOut ~= netDelta * 10000 / (10000 - outBps).
-  const preOutAmt = preMap.get(outAtaKeyIdx)?.amount ?? 0n;
-  const postOutAmt = postMap.get(outAtaKeyIdx)?.amount ?? 0n;
-  const netOutDelta = postOutAmt > preOutAmt ? postOutAmt - preOutAmt : 0n;
-  const denom = BigInt(10_000 - parsedIx.outBps);
-  const approxSwapOut = parsedIx.outBps > 0 && denom > 0n ? (netOutDelta * 10_000n) / denom : netOutDelta;
-
-  const inSplit = calcLockSplit(parsedIx.grossIn, parsedIx.inBps);
-  const outSplit = calcLockSplit(approxSwapOut, parsedIx.outBps);
-  if (inSplit.total === 0n && outSplit.total === 0n) {
-    return errResp("zero locked token delta; nothing to record", 400);
-  }
+  const {
+    wallet, whirlpool, tierId, inMint, outMint, inSplit, outSplit, parsedIx, legsMask,
+    inDec, outDec, slot, ts,
+  } = evidence;
 
   const mintsToPrice = [inMint, outMint].filter((m) => isValidPubkey(m));
   const priceData = await fetchLivePrices(mintsToPrice);
@@ -1091,6 +999,8 @@ async function handleRecordLock(req: Request, env: Env, ctx?: ExecutionContext):
 
   const receipt: LockReceipt = {
     sig,
+    verifiedDeposits: true,
+    house: isHouse(wallet) || tx.transaction.message.accountKeys.some(k => k.signer && isHouse(k.pubkey)),
     wallet,
     inMint,
     outMint,
@@ -1105,11 +1015,11 @@ async function handleRecordLock(req: Request, env: Env, ctx?: ExecutionContext):
     inBps: parsedIx.inBps,
     outBps: parsedIx.outBps,
     whirlpool,
-    tierId: resolveTier(body.tierId).id,
-    ...(typeof legsMask === "number" ? { legsMask } : {}),
-    slot: tx.slot ?? 0,
-    ts: tx.blockTime ? tx.blockTime * 1000 : Date.now(),
-    variant: normalizeVariant(typeof body.variant === "string" ? body.variant : env.VARIANT),
+    tierId,
+    legsMask,
+    slot,
+    ts,
+    variant: normalizeVariant(env.VARIANT),
   };
 
   const storeRes = await stub.fetch("https://hub.internal/record", {
@@ -1415,6 +1325,7 @@ async function buildStatePayload(env: Env, variant: Variant) {
     prices: priceData.prices,
     pricesAsOf: priceData.pricesAsOf,
     stale: priceData.stale,
+    orcaSnapshotDate: COMPATIBILITY_DATE,
     orca12Nq: {
       authority: env.ORCA_AUTHORITY || ORCA_FEE_AUTHORITY_12NQ,
       configsIndexed: CONFIGS_INDEXED,
@@ -1667,6 +1578,9 @@ export default {
         }
       }
     } catch (e) {
+      if (e instanceof Error && /no routes? found/i.test(e.message)) {
+        return errResp("No Jupiter route for this pair and amount.", 422);
+      }
       logEvent({
         event: "error",
         variant,

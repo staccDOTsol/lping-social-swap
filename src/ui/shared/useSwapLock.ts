@@ -1,4 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { readMint, validateLockMints, type MintAccount } from "../../core/mint.ts";
+import { isValidPubkey } from "../../core/swap-lock.ts";
+import { checkWalletReady, waitForWallet } from "./walletConnect.ts";
+import { readPreview } from "./preview.ts";
+import { verifySwapInstruction, type SwapIntent } from "./swapWire.ts";
+import { STATIC_ALT_ADDRESS } from "../../core/swap-lock-v2.ts";
 import { AddressLookupTableAccount, Keypair, VersionedTransaction } from "@solana/web3.js";
 import {
   DEFAULT_TIER,
@@ -10,7 +16,6 @@ import {
 } from "../../core/tokens.ts";
 import {
   LP_ZAP_PROGRAM_ID,
-  TOKEN_2022_PROGRAM_ID,
   ORCA_FEE_AUTHORITY_12NQ,
   ORCA_WHIRLPOOL_PROGRAM_ID,
   RAKE_RECIPIENT_331N,
@@ -19,10 +24,6 @@ import {
   encodeBase58,
   shortAddr,
 } from "../../core/codec.ts";
-import { decodeMint, type RpcAccountInfo } from "../../worker/solana.ts";
-import { STATIC_ALT_ADDRESS } from "../../core/swap-lock-v2.ts";
-import { verifySwapInstruction, type SwapIntent } from "./swapWire.ts";
-import { readPreview } from "./preview.ts";
 import { V1_MAX_TX_BYTES } from "../../core/txv1.ts";
 import { readSimulation, selectSwapWire, type SimulationValue } from "./swapPreflight.ts";
 
@@ -48,6 +49,7 @@ export type TxStatus =
   | "error";
 
 export interface LeaderRow {
+  house?: boolean;
   wallet: string;
   usdLocked: number;
   rakeUsd: number;
@@ -57,6 +59,8 @@ export interface LeaderRow {
 }
 
 export interface LockReceipt {
+  verifiedDeposits?: boolean;
+  house?: boolean;
   sig: string;
   wallet: string;
   inMint: string;
@@ -90,6 +94,7 @@ export interface AppState {
   prices: Record<string, number>;
   pricesAsOf: number | null;
   stale: boolean;
+  orcaSnapshotDate?: string;
   orca12Nq: {
     authority: string;
     configsIndexed: number;
@@ -99,6 +104,8 @@ export interface AppState {
     tiers: readonly OrcaTierConfig[];
   };
   hub: {
+    available: boolean;
+    uptake?: ReturnType<typeof import("../../core/uptake.ts").classifyReceipts>;
     totalLockedUsd: number;
     totalRakeUsd: number;
     totalLocks: number;
@@ -132,6 +139,8 @@ export interface LockLegQuote {
 export interface QuoteResult {
   ok: boolean;
   source: string;
+  setupRequired?: boolean;
+  setupReason?: string;
   inputMint: string;
   outputMint: string;
   grossIn: string;
@@ -146,8 +155,6 @@ export interface QuoteResult {
   tier: OrcaTierConfig;
   whirlpool: string;
   poolExists: boolean;
-  setupRequired?: boolean;
-  rakePositionsReady?: { in: boolean; out: boolean };
   tickCurrent: number | null;
   inRange: { tickLower: number; tickUpper: number } | null;
   outRange: { tickLower: number; tickUpper: number } | null;
@@ -180,6 +187,7 @@ export interface BuiltTxEntry {
 }
 
 export interface BuildTxResult {
+  receiptRecorded?: boolean;
   ok: boolean;
   txVersion?: number;
   format?: "v1" | "v0";
@@ -255,9 +263,10 @@ export interface SwapLockHook {
   quoteError: string | null;
   refreshQuote: () => void;
   wallet: string | null;
-  preview: ReturnType<typeof readPreview>;
   walletName: string | null;
   walletAvailable: boolean;
+  connecting: boolean;
+  previewWallet: string | null;
   txModeLabel: string;
   connect: () => Promise<void>;
   disconnect: () => Promise<void>;
@@ -354,7 +363,7 @@ export function parseUiAmount(str: string, decimals: number): bigint {
 
 function makeInitialState(variant: Variant): AppState {
   return {
-    ok: true,
+    ok: false,
     variant,
     prices: {},
     pricesAsOf: null,
@@ -368,6 +377,7 @@ function makeInitialState(variant: Variant): AppState {
       tiers: VERIFIED_12NQ_TIERS,
     },
     hub: {
+      available: false,
       totalLockedUsd: 0,
       totalRakeUsd: 0,
       totalLocks: 0,
@@ -459,17 +469,31 @@ function detectTxMode(
   connected: string | null,
   stdWallet: WalletStandardFeature | null,
   detected: DetectedWallet | null,
-) {
+): { supportsV1: boolean; supportsV0Bundle: boolean; supportsV0Single: boolean; label: string } {
+  if (!connected) {
+    return { supportsV1: false, supportsV0Bundle: false, supportsV0Single: false, label: "Preview" };
+  }
   const f = stdWallet?.features;
+  const hasStdV1 = Boolean(
+    f && ("solana:signAndSendTransactionV1" in f || "solana:signTransactionV1" in f),
+  );
+  if (hasStdV1) {
+    return { supportsV1: true, supportsV0Bundle: true, supportsV0Single: true, label: "Tx v1" };
+  }
   const inj = detected?.kind === "injected" ? detected.provider : null;
-  if (connected && f && ("solana:signAndSendTransactionV1" in f || "solana:signTransactionV1" in f)) {
-    return { supportsV1: true, supportsV0: false, label: "Tx v1" };
+  const hasBundle = Boolean(
+    inj?.signAllTransactions || (f && ("solana:signAllTransactions" in f || "solana:signTransaction" in f)),
+  );
+  if (hasBundle) {
+    return { supportsV1: false, supportsV0Bundle: true, supportsV0Single: true, label: "v0 + ALT" };
   }
-  if (connected && (inj?.signAllTransactions || inj?.signTransaction ||
-      (f && ("solana:signAllTransactions" in f || "solana:signTransaction" in f)))) {
-    return { supportsV1: false, supportsV0: true, label: "v0 + ALT" };
+  const hasSingle = Boolean(
+    inj?.signTransaction,
+  );
+  if (hasSingle) {
+    return { supportsV1: false, supportsV0Bundle: false, supportsV0Single: true, label: "v0 + ALT" };
   }
-  return { supportsV1: false, supportsV0: false, label: "Preview" };
+  return { supportsV1: false, supportsV0Bundle: false, supportsV0Single: false, label: "Preview" };
 }
 
 async function signMessageEd25519(kp: Keypair, messageBytes: Uint8Array): Promise<Uint8Array | null> {
@@ -489,6 +513,7 @@ async function signMessageEd25519(kp: Keypair, messageBytes: Uint8Array): Promis
 
 async function rpcCall<T = unknown>(method: string, params: unknown[]): Promise<T> {
   const res = await fetch("/api/rpc", {
+    signal: AbortSignal.timeout(25000),
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
@@ -528,19 +553,17 @@ async function waitForConfirmation(sig: string): Promise<{ sig: string; slot: nu
   throw new Error(`Sent ${sig} — confirmation pending. Check Solscan before retrying.`);
 }
 
-async function simulateWire(wireBase64: string, lockMask: number, minContextSlot?: number): Promise<SimulationSummary> {
+async function simulateWire(wireBase64: string, lockMask: number): Promise<SimulationSummary> {
   try {
-    const sim = await rpcCall<{ context?: { slot?: number }; value?: SimulationValue }>("simulateTransaction", [
+    const sim = await rpcCall<{ value?: SimulationValue }>("simulateTransaction", [
       wireBase64,
       {
         encoding: "base64",
         sigVerify: false,
         replaceRecentBlockhash: false,
         commitment: "confirmed",
-        minContextSlot,
       },
     ]);
-    if (minContextSlot && (sim?.context?.slot ?? 0) < minContextSlot) throw new Error("Stale simulation · Retry.");
     return readSimulation(sim?.value, lockMask);
   } catch (e) {
     return {
@@ -556,21 +579,21 @@ async function simulateWire(wireBase64: string, lockMask: number, minContextSlot
 function readUrlMint(param: string, fallback: string): string {
   try {
     const v = new URLSearchParams(window.location.search).get(param)?.trim() ?? "";
-    return /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(v) ? v : fallback;
+    if (!new URLSearchParams(window.location.search).has(param)) return fallback;
+    return v.length <= 44 && isValidPubkey(v) ? v : "Invalid mint";
   } catch {
     return fallback;
   }
 }
 
 export function useSwapLock(variant: Variant): SwapLockHook {
+  const [preview] = useState(() => readPreview(new URLSearchParams(window.location.search)));
   const [state, setState] = useState<AppState>(() => makeInitialState(variant));
   const [inMint, setInMintRaw] = useState<string>(() => readUrlMint("inputMint", SOL_MINT));
   const [outMint, setOutMintRaw] = useState<string>(() => readUrlMint("outputMint", USDC_MINT));
-  const [preview] = useState(() => variant === "jup" && typeof window !== "undefined"
-    ? readPreview(new URLSearchParams(window.location.search)) : null);
-  const [amountUi, setAmountUi] = useState(preview?.amount ?? "0.1");
-  const [inBps, setInBpsRaw] = useState(preview?.inBps ?? 45);
-  const [outBps, setOutBpsRaw] = useState(preview?.outBps ?? 45);
+  const [amountUi, setAmountUi] = useState<string>(preview?.amount ?? "0.1");
+  const [inBps, setInBpsRaw] = useState<number>(preview?.inBps ?? 45);
+  const [outBps, setOutBpsRaw] = useState<number>(preview?.outBps ?? 45);
   const [slippageBps, setSlippageBpsRaw] = useState<number>(50);
   const [tierId, setTierId] = useState<string>(DEFAULT_TIER.id);
 
@@ -582,6 +605,7 @@ export function useSwapLock(variant: Variant): SwapLockHook {
   const [wallet, setWallet] = useState<string | null>(null);
   const [walletName, setWalletName] = useState<string | null>(null);
   const [walletAvailable, setWalletAvailable] = useState<boolean>(() => !preview && Boolean(detectSolanaWallet()));
+  const [connecting, setConnecting] = useState(false);
   const [walletError, setWalletError] = useState<string | null>(null);
   const standardWalletsRef = useRef<WalletStandardFeature[]>([]);
   const activeStandardWalletRef = useRef<WalletStandardFeature | null>(null);
@@ -597,7 +621,7 @@ export function useSwapLock(variant: Variant): SwapLockHook {
   useLayoutEffect(() => {
     currentTrade.current = tradeKey;
     setLastError(null);
-    setLastTxResult((last) => last?.signature ? last : null);
+    setLastTxResult(null);
     return () => { currentTrade.current = ""; };
   }, [tradeKey]);
 
@@ -606,32 +630,35 @@ export function useSwapLock(variant: Variant): SwapLockHook {
     [wallet, walletName],
   );
 
-  // Deep links can reference assets outside the picker. Never borrow
-  // SOL/USDC decimals or symbols to price a different mint.
+  // Only a verified mint can supply precision. Never borrow a fallback token's
+  // symbol or units while a link is loading or if the account is invalid.
   const [linkedTokens, setLinkedTokens] = useState<Record<string, TokenInfo>>({});
-  const resolveToken = (mint: string): TokenInfo => findToken(mint) ??
-    state.tokens.find(t => t.mint === mint) ?? linkedTokens[mint] ?? {
-      mint, symbol: shortAddr(mint), name: mint, color: "#70839b", tokenProgram: "spl", decimals: -1,
-    };
-  const inToken = resolveToken(inMint);
-  const outToken = resolveToken(outMint);
-  const missingMint = inToken.decimals < 0 ? inMint : outToken.decimals < 0 ? outMint : null;
+  const resolve = (mint: string) => findToken(mint) ?? linkedTokens[mint];
+  const pendingToken = (mint: string): TokenInfo => ({
+    mint, symbol: mint === "Invalid mint" ? "Invalid" : shortAddr(mint), name: mint,
+    color: "#8997ac", decimals: 0, tokenProgram: "spl",
+  });
+  const inToken = resolve(inMint) ?? pendingToken(inMint);
+  const outToken = resolve(outMint) ?? pendingToken(outMint);
+  const missing = [inMint, outMint].filter(m => !resolve(m)).join(",");
+  const [mintError, setMintError] = useState<string | null>(null);
   useEffect(() => {
-    if (!missingMint) return;
-    let active = true;
-    rpcCall<{ value: RpcAccountInfo | null }>("getAccountInfo",
-      [missingMint, { encoding: "base64", commitment: "confirmed" }]).then(result => {
-      const { decimals, program } = decodeMint(result.value);
-      if (decimals > 18) throw new Error("Unsupported mint precision");
-      if (active) setLinkedTokens(prev => ({ ...prev, [missingMint]: {
-        mint: missingMint, name: missingMint, symbol: shortAddr(missingMint), decimals,
-        tokenProgram: program === TOKEN_2022_PROGRAM_ID ? "token22" : "spl", color: "#70839b",
-      } }));
-    }).catch(() => {
-      if (active) setQuoteError("Token unavailable · Check the mint or refresh.");
-    });
-    return () => { active = false; };
-  }, [missingMint, quoteNonce]);
+    setMintError(null);
+    if (!missing) return;
+    const addresses = missing.split(",");
+    if (!addresses.every(m => isValidPubkey(m))) {
+      setMintError("Invalid token link · Choose a mint.");
+      return;
+    }
+    let live = true;
+    void rpcCall<{ value: (MintAccount | null)[] }>("getMultipleAccounts", [
+      addresses, { encoding: "base64", commitment: "confirmed" },
+    ]).then(result => {
+      const tokens = addresses.map((mint, i) => readMint(mint, result.value[i]));
+      if (live) setLinkedTokens(prev => ({ ...prev, ...Object.fromEntries(tokens.map(t => [t.mint, t])) }));
+    }).catch(err => { if (live) setMintError(err.message || "Mint unavailable"); });
+    return () => { live = false; };
+  }, [missing, quoteNonce]);
 
   const setInMint = useCallback(
     (mint: string) => {
@@ -672,22 +699,23 @@ export function useSwapLock(variant: Variant): SwapLockHook {
 
   const fetchState = useCallback(async () => {
     try {
-      const res = await fetch("/api/state", { cache: "no-store" });
-      if (!res.ok) return;
+      const res = await fetch("/api/state", { cache: "no-store", signal: AbortSignal.timeout(15000) });
+      if (!res.ok) throw new Error("State unavailable");
       const data = (await res.json()) as Partial<AppState>;
-      if (data && data.ok) {
+      if (!data?.ok || !data.hub) throw new Error("State unavailable");
+      {
         setState((prev) => ({
           ...prev,
           ...data,
           orca12Nq: data.orca12Nq ?? prev.orca12Nq,
-          hub: data.hub ?? prev.hub,
+          hub: { ...data.hub!, available: data.hub!.available === true },
           tokens: Array.isArray(data.tokens) && data.tokens.length > 0 ? data.tokens : prev.tokens,
           constants: data.constants ?? prev.constants,
           prices: data.prices ?? prev.prices,
         }));
       }
     } catch {
-      // Keep prior state visible; avoid blocking the UI
+      setState(prev => ({ ...prev, ok: false, stale: true, hub: { ...prev.hub, available: false } }));
     }
   }, []);
 
@@ -699,69 +727,94 @@ export function useSwapLock(variant: Variant): SwapLockHook {
 
   useEffect(() => {
     if (preview || typeof window === "undefined") return;
+    const api = {
+      register(...wallets: WalletStandardFeature[]) {
+        const known = standardWalletsRef.current;
+        const added = wallets.filter(w => w?.features?.["standard:connect"] && !known.includes(w));
+        known.push(...added);
+        setWalletAvailable(known.length > 0 || !!detectSolanaWallet());
+        return () => {
+          standardWalletsRef.current = known.filter(w => !added.includes(w));
+          setWalletAvailable(standardWalletsRef.current.length > 0 || !!detectSolanaWallet());
+          if (added.some(w => w === activeStandardWalletRef.current)) {
+            activeStandardWalletRef.current = null;
+            setWallet(null);
+            setWalletName(null);
+          }
+        };
+      },
+    };
     const onRegister = (event: Event) => {
-      const detail = (event as CustomEvent)?.detail;
-      if (detail && typeof detail === "object" && "features" in detail) {
-        const w = detail as WalletStandardFeature;
-        if (!standardWalletsRef.current.includes(w)) {
-          standardWalletsRef.current.push(w);
-        }
-        setWalletAvailable(true);
-      }
+      const detail = (event as CustomEvent).detail;
+      if (typeof detail === "function") detail(api);
+      else if (detail?.features) api.register(detail);
     };
     window.addEventListener("wallet-standard:register-wallet", onRegister);
-    try {
-      window.dispatchEvent(
-        new CustomEvent("wallet-standard:app-ready", {
-          detail: {
-            register: (...wallets: WalletStandardFeature[]) => {
-              for (const w of wallets) {
-                if (!standardWalletsRef.current.includes(w)) {
-                  standardWalletsRef.current.push(w);
-                }
-              }
-              if (wallets.length > 0) setWalletAvailable(true);
-            },
-          },
-        }),
-      );
-    } catch {
-      // ignore older browsers
-    }
-    const found = detectSolanaWallet();
-    if (found) {
-      setWalletAvailable(true);
-      if (found.kind === "injected") {
-        const existing = extractPubkey(found.provider.publicKey);
-        if (existing) {
-          activeInjectedRef.current = found;
-          setWallet(existing);
-          setWalletName(found.name);
-        }
-      }
-    }
+    window.dispatchEvent(new CustomEvent("wallet-standard:app-ready", { detail: api }));
     const lateCheck = window.setTimeout(() => {
-      if (detectSolanaWallet() || standardWalletsRef.current.length > 0) {
-        setWalletAvailable(true);
-      }
+      if (detectSolanaWallet()) setWalletAvailable(true);
     }, 600);
     return () => {
       window.removeEventListener("wallet-standard:register-wallet", onRegister);
       window.clearTimeout(lateCheck);
+      standardWalletsRef.current = [];
     };
-  }, [preview]);
+  }, []);
 
   useEffect(() => {
+    if (!wallet) return;
+    const clear = () => {
+      activeStandardWalletRef.current = null;
+      activeInjectedRef.current = null;
+      setWallet(null);
+      setWalletName(null);
+      setWalletError("Wallet changed · Reconnect to continue.");
+    };
+    const standard = activeStandardWalletRef.current;
+    const events = standard?.features?.["standard:events"] as {
+      on: (event: "change", listener: (e: WalletStandardFeature) => void) => () => void;
+    } | undefined;
+    if (events?.on) return events.on("change", ({accounts}) => {
+      if (accounts && accounts[0]?.address !== wallet && activeStandardWalletRef.current === standard) clear();
+    });
+    type ProviderEvents = {
+      on?: (event: string, fn: (key?: InjectedProvider["publicKey"]) => void) => void;
+      removeListener?: ProviderEvents["on"];
+    };
+    const injected = activeInjectedRef.current;
+    if (injected?.kind !== "injected") return;
+    const provider = injected.provider as ProviderEvents;
+    const onChange = (pk?: InjectedProvider["publicKey"]) => {
+      if (extractPubkey(pk) !== wallet && activeInjectedRef.current === injected) clear();
+    };
+    provider.on?.("accountChanged", onChange);
+    provider.on?.("disconnect", onChange);
+    return () => {
+      provider.removeListener?.("accountChanged", onChange);
+      provider.removeListener?.("disconnect", onChange);
+    };
+  }, [wallet]);
+
+  useLayoutEffect(() => {
     setQuote(null);
+    setQuoteLoading(false);
     setQuoteError(null);
+    if (preview?.error) { setQuoteError(preview.error); return; }
+    if (missing) {
+      setQuoteError(mintError);
+      setQuoteLoading(!mintError);
+      return;
+    }
+    try { validateLockMints(inToken, outToken, inBps, outBps); }
+    catch (err) { setQuoteError((err as Error).message); return; }
     const atomic = parseUiAmount(amountUi, inToken.decimals);
-    if (atomic <= 0n || inMint === outMint || missingMint) {
-      if (inMint === outMint) setQuoteError("Choose two different tokens");
-      else if (atomic <= 0n && !missingMint && amountUi) setQuoteError("Enter a valid amount");
-      setQuoteLoading(false);
+    if (atomic <= 0n || inMint === outMint) {
+      setQuoteError(inMint === outMint ? "Choose two different tokens." : amountUi ?
+        "Enter a positive amount within the mint precision." : null);
       return;
     }
 
+    setQuoteLoading(true);
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       setQuoteLoading(true);
@@ -777,7 +830,7 @@ export function useSwapLock(variant: Variant): SwapLockHook {
           tierId,
         });
         const res = await fetch(`/api/quote?${qs.toString()}`, {
-          signal: controller.signal,
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(25000)]),
           cache: "no-store",
         });
         const data = (await res.json()) as QuoteResult & { error?: string };
@@ -786,11 +839,9 @@ export function useSwapLock(variant: Variant): SwapLockHook {
           setQuoteError(data.error || `Quote failed (${res.status})`);
           return;
         }
-        if (data.inputMint !== inMint || data.outputMint !== outMint ||
-            data.grossIn !== atomic.toString() || data.inLock?.bps !== inBps ||
-            data.outLock?.bps !== outBps || data.tier?.id !== tierId) {
-          setQuoteError("Quote changed · Refresh and retry.");
-          return;
+        if (data.inputMint !== inMint || data.outputMint !== outMint || data.grossIn !== atomic.toString() ||
+            data.tier?.id !== tierId || data.inLock?.bps !== inBps || data.outLock?.bps !== outBps) {
+          throw new Error("Quote changed · Refresh and retry.");
         }
         setQuote(data);
       } catch (e) {
@@ -805,130 +856,108 @@ export function useSwapLock(variant: Variant): SwapLockHook {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [amountUi, inMint, outMint, inToken.decimals, missingMint, inBps, outBps, slippageBps, tierId, quoteNonce]);
+  }, [missing, mintError, amountUi, inMint, outMint, inToken.decimals, outToken.decimals, inBps, outBps, slippageBps, tierId, quoteNonce]);
 
   const connect = useCallback(async () => {
-    if (preview) return;
     setWalletError(null);
-    // Prefer Wallet Standard if it exposes native v1 signing
-    const stdV1 = standardWalletsRef.current.find(
-      (w) =>
-        w.features &&
-        ("solana:signAndSendTransactionV1" in w.features || "solana:signTransactionV1" in w.features),
-    );
-    const stdAny =
-      stdV1 ?? standardWalletsRef.current.find((w) => w.features && "standard:connect" in w.features);
-
-    if (stdV1) {
-      try {
-        const feat = stdV1.features?.["standard:connect"] as {
-          connect: () => Promise<{ accounts?: ReadonlyArray<{ address: string }> }>;
-        };
-        const res = await feat.connect();
-        const addr = res?.accounts?.[0]?.address ?? stdV1.accounts?.[0]?.address;
-        if (!addr) throw new Error("Wallet Standard returned no accounts");
-        activeStandardWalletRef.current = stdV1;
+    if (preview || connecting) return;
+    setConnecting(true);
+    const wallets = standardWalletsRef.current;
+    const supportsV1 = (w: WalletStandardFeature) =>
+      w.features?.["solana:signAndSendTransactionV1"] || w.features?.["solana:signTransactionV1"];
+    const native = wallets.find(w => w.name === "Savings Wallet" && supportsV1(w)) ?? wallets.find(supportsV1);
+    const detected = detectSolanaWallet();
+    const standard = native ?? (!detected && wallets.find(w => w.features?.["solana:signTransaction"]));
+    try {
+      if (standard) {
+        const feat = standard.features!["standard:connect"] as { connect: () => Promise<WalletStandardFeature> };
+        // The extension may still be starting on a cold browser launch.
+        // Wake only the selected provider, without requesting access twice.
+        const bridge = (window as Window & { swigLping?: {
+          walletStandard?: WalletStandardFeature;
+          getStatus?: () => Promise<unknown>;
+        } }).swigLping;
+        if (bridge?.walletStandard === standard && bridge.getStatus) {
+          await checkWalletReady(() => bridge.getStatus!());
+        }
+        if (!standardWalletsRef.current.includes(standard)) throw new Error("Wallet unavailable · Reconnect.");
+        const result = await waitForWallet(feat.connect());
+        const addr = result?.accounts?.[0]?.address ?? standard.accounts?.[0]?.address;
+        if (!addr || !isValidPubkey(addr) || standard.accounts?.[0]?.address !== addr ||
+            !standardWalletsRef.current.includes(standard)) throw new Error("Wallet account changed · Reconnect.");
+        activeStandardWalletRef.current = standard;
         activeInjectedRef.current = null;
         setWallet(addr);
-        setWalletName(stdV1.name || "Wallet");
-        setWalletAvailable(true);
-        return;
-      } catch (e) {
-        setWalletError(e instanceof Error ? e.message : "Wallet connection rejected");
-        return;
-      }
-    }
-
-    const detected = detectSolanaWallet();
-    if (detected && detected.kind === "injected") {
-      try {
-        const resp = await detected.provider.connect();
+        setWalletName(standard.name || "Wallet");
+      } else if (detected?.kind === "injected") {
+        const resp = await waitForWallet(detected.provider.connect());
         const pk = extractPubkey(resp?.publicKey ?? detected.provider.publicKey);
-        if (!pk) throw new Error("Wallet did not return a public key");
+        if (!pk || !isValidPubkey(pk)) throw new Error("Wallet did not return a public key");
         activeInjectedRef.current = detected;
         activeStandardWalletRef.current = null;
         setWallet(pk);
         setWalletName(detected.name);
-        setWalletAvailable(true);
-        return;
-      } catch (e) {
-        setWalletError(e instanceof Error ? e.message : "Wallet connection rejected");
-        return;
+      } else {
+        throw new Error("Install Savings Wallet or another Solana wallet to connect.");
       }
+      setWalletAvailable(true);
+    } catch (e) {
+      setWalletError(e instanceof Error ? e.message : "Wallet connection rejected");
+    } finally {
+      setConnecting(false);
     }
-
-    if (stdAny) {
-      try {
-        const feat = stdAny.features?.["standard:connect"] as {
-          connect: () => Promise<{ accounts?: ReadonlyArray<{ address: string }> }>;
-        };
-        const res = await feat.connect();
-        const addr = res?.accounts?.[0]?.address ?? stdAny.accounts?.[0]?.address;
-        if (!addr) throw new Error("Wallet Standard returned no accounts");
-        activeStandardWalletRef.current = stdAny;
-        activeInjectedRef.current = null;
-        setWallet(addr);
-        setWalletName(stdAny.name || "Wallet");
-        setWalletAvailable(true);
-        return;
-      } catch (e) {
-        setWalletError(e instanceof Error ? e.message : "Wallet connection rejected");
-        return;
-      }
-    }
-
-    setWalletError("No Solana wallet detected (Phantom, Solflare, or Backpack). Tap action to preview live TransactionV1.");
-  }, [preview]);
+  }, [preview, connecting]);
 
   const disconnect = useCallback(async () => {
+    const detected = activeInjectedRef.current;
+    const std = activeStandardWalletRef.current;
+    activeStandardWalletRef.current = null;
+    activeInjectedRef.current = null;
     setWalletError(null);
+    setWallet(null);
+    setWalletName(null);
     try {
-      const detected = activeInjectedRef.current;
       if (detected?.kind === "injected" && detected.provider.disconnect) {
         await detected.provider.disconnect();
       }
-      const std = activeStandardWalletRef.current;
       if (std?.features && "standard:disconnect" in std.features) {
         const feat = std.features["standard:disconnect"] as { disconnect: () => Promise<void> };
         await feat.disconnect();
       }
     } catch {
-      // ignore disconnect errors
-    } finally {
-      activeStandardWalletRef.current = null;
-      activeInjectedRef.current = null;
-      setWallet(null);
-      setWalletName(null);
+      setWalletError("Disconnected here · Check wallet permissions.");
     }
   }, []);
 
   const executeSwapAndLock = useCallback(async () => {
+    if (!quote || quote.setupRequired || quoteLoading || quoteError || connecting) return;
     setLastError(null);
+    setWalletError(null);
     setLastTxResult(null);
     const atomic = parseUiAmount(amountUi, inToken.decimals);
-    if (atomic <= 0n || inMint === outMint || missingMint) {
-      setLastError(missingMint ? "Check token details" : inMint === outMint ? "Choose two different tokens" : "Enter a valid amount");
+    if (atomic <= 0n) {
+      setLastError("Enter an amount greater than 0");
       setTxStatus("error");
       return;
     }
 
     setTxStatus("building");
     try {
-      if (preview?.error) throw new Error(preview.error);
       const kpInUserPosMint = Keypair.generate();
       const kpOutUserPosMint = Keypair.generate();
       const signerKeypairs = new Map<string, Keypair>(
         [kpInUserPosMint, kpOutUserPosMint].map((kp) => [kp.publicKey.toBase58(), kp]),
       );
 
-      const userPubkey = preview?.wallet ?? wallet ?? RAKE_RECIPIENT_331N;
+      const userPubkey = preview?.wallet ?? wallet ?? ORCA_FEE_AUTHORITY_12NQ;
       const stdWallet = activeStandardWalletRef.current;
       const injected = activeInjectedRef.current;
       const caps = detectTxMode(wallet, stdWallet, injected);
-      const canUseV0 = caps.supportsV0;
+      const canUseV0 = !caps.supportsV1 && caps.supportsV0Single;
       const requestedFormat = canUseV0 ? "auto" : "v1";
 
       const buildRes = await fetch("/api/build-tx", {
+        signal: AbortSignal.timeout(35000),
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
@@ -958,6 +987,7 @@ export function useSwapLock(variant: Variant): SwapLockHook {
         positionMints: [...signerKeypairs.keys()],
       };
       const entry = selectSwapWire(built, intent);
+      if (built.whirlpool !== quote.whirlpool) throw new Error("Pool changed · Refresh the quote.");
       await verifySwapInstruction(entry, intent, built.breakdown!.minOut!, built.whirlpool, async () => {
         const alt = await rpcCall<{ value?: { data: [string, string] } }>("getAccountInfo", [
           STATIC_ALT_ADDRESS, { encoding: "base64", commitment: "confirmed", minContextSlot: built.snapshotSlot },
@@ -970,21 +1000,16 @@ export function useSwapLock(variant: Variant): SwapLockHook {
         txVersion: entry.format === "v1" ? 1 : 0, txBytesLength: entry.bytesLength,
         accountCount: entry.accountCount,
       };
-      // A "check setup" click cannot turn into an approval prompt, even
-      // if another user creates the missing position while this is building.
-      const previewOnly = Boolean(preview || quote?.setupRequired || !wallet ||
-        (!canUseV0 && !caps.supportsV1) || previewV1);
+      const previewOnly = Boolean(preview) || !wallet || (!canUseV0 && !caps.supportsV1) || Boolean(previewV1);
       if (currentTrade.current !== tradeKey) throw new Error("Swap changed · Retry for the current settings.");
       setLastTxResult({ ...selected, isPreviewOnly: previewOnly });
-      const simulation = await simulateWire(entry.wireBase64, (inBps ? 1 : 0) | (outBps ? 2 : 0), built.snapshotSlot);
+      const simulation = await simulateWire(entry.wireBase64, (inBps ? 1 : 0) | (outBps ? 2 : 0));
       if (currentTrade.current !== tradeKey) throw new Error("Swap changed · Retry for the current settings.");
       if (previewOnly) {
         setLastTxResult({
           ...selected, isPreviewOnly: true, simulation,
-          walletSupportNote: quote?.setupRequired
-            ? "LP ready · Refresh the quote to continue. Nothing signed."
-            : !wallet
-            ? `Read-only preview · ${preview ? "wallet" : "sample wallet"} ${shortAddr(userPubkey)}`
+          walletSupportNote: preview?.wallet ? `Read-only preview · ${shortAddr(userPubkey)}` : !wallet
+            ? `Read-only preview · sample wallet ${shortAddr(userPubkey)}`
             : previewV1
               ? `Preview only · v0 needs ${built.v0BytesLength} B / 1,232 B. Use a v1 wallet.`
               : `Preview only · ${walletName ?? "Wallet"} cannot sign this transaction.`,
@@ -992,11 +1017,11 @@ export function useSwapLock(variant: Variant): SwapLockHook {
         setTxStatus("previewed");
         return;
       }
-      if (!simulation.ok || simulation.fee == null) {
-        throw new Error(`Simulation failed · ${simulation.err || "Network fee unavailable."} Nothing signed.`);
+      if (!simulation.ok) {
+        throw new Error(`Simulation failed · ${simulation.err || "Refresh and retry."} Nothing signed.`);
       }
       const assertConnected = () => {
-        const account = stdWallet?.accounts?.find((account) => account.address === wallet);
+        const account = stdWallet?.accounts?.[0];
         const address = injected?.kind === "injected" ? extractPubkey(injected.provider.publicKey) : account?.address;
         if (currentTrade.current !== tradeKey || activeStandardWalletRef.current !== stdWallet ||
             activeInjectedRef.current !== injected || address !== wallet) {
@@ -1007,16 +1032,23 @@ export function useSwapLock(variant: Variant): SwapLockHook {
       assertConnected();
       setLastTxResult({ ...selected, simulation });
       const postConfirmRecord = async (sig: string, slot: number) => {
-        await fetch("/api/record-lock", {
+        setLastTxResult({
+          ...selected, isPreviewOnly: false, simulation, signature: sig, slot,
+          explorerUrl: `https://solscan.io/tx/${sig}`,
+        });
+        setTxStatus("confirmed");
+        const receiptRecorded = !(inBps || outBps) ? undefined : await fetch("/api/record-lock", {
+          signal: AbortSignal.timeout(8000),
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ sig, variant, tierId }),
-        }).catch(() => {});
+        }).then(async r => r.ok && (await r.json() as {ok?: boolean}).ok === true).catch(() => false);
 
         let holosolClaim: BuildTxResult["holosolClaim"];
         if (inBps > 0 || outBps > 0) {
           try {
             const cr = await fetch("/api/holosol-claim", {
+              signal: AbortSignal.timeout(8000),
               method: "POST",
               headers: { "content-type": "application/json" },
               body: JSON.stringify({ txSig: sig }),
@@ -1027,16 +1059,7 @@ export function useSwapLock(variant: Variant): SwapLockHook {
           }
         }
 
-        setLastTxResult({
-          ...selected,
-          isPreviewOnly: false,
-          simulation,
-          signature: sig,
-          slot,
-          explorerUrl: `https://solscan.io/tx/${sig}`,
-          holosolClaim,
-        });
-        setTxStatus("confirmed");
+        setLastTxResult(last => last?.signature === sig ? { ...last, receiptRecorded, holosolClaim } : last);
         void fetchState();
       };
 
@@ -1126,6 +1149,7 @@ export function useSwapLock(variant: Variant): SwapLockHook {
       setTxStatus("error");
     }
   }, [
+    quote, quoteError, quoteLoading, connecting,
     amountUi,
     inToken.decimals,
     wallet,
@@ -1138,21 +1162,18 @@ export function useSwapLock(variant: Variant): SwapLockHook {
     tierId,
     variant,
     tradeKey,
-    missingMint,
-    preview,
-    quote?.setupRequired,
     fetchState,
   ]);
 
   const shareOnXUrl = useCallback(
     (customText?: string) => {
       const url = VARIANT_URLS[variant];
-      const defaultText = `Explore ${inToken.symbol} → ${outToken.symbol}` +
-        (inBps || outBps ? ` · ${fmtBpsPct(inBps)} in + ${fmtBpsPct(outBps)} out to permanent Orca LP` : " · lock off");
+      const defaultText = `Preview ${amountUi} ${inToken.symbol} → ${outToken.symbol}` +
+        (inBps || outBps ? ` · ${fmtBpsPct(inBps)} IN + ${fmtBpsPct(outBps)} OUT permanent LP · 10% of locks to rake vault · 0.0001 SOL RPC pool` : " · locks off");
       const text = customText ?? defaultText;
       return `https://twitter.com/intent/tweet?text=${encodeURIComponent(text)}&url=${encodeURIComponent(url)}`;
     },
-    [variant, inToken.symbol, outToken.symbol, inBps, outBps],
+    [variant, amountUi, inToken.symbol, outToken.symbol, inBps, outBps],
   );
 
   return {
@@ -1179,10 +1200,11 @@ export function useSwapLock(variant: Variant): SwapLockHook {
     quoteLoading,
     quoteError,
     refreshQuote,
-    preview,
     wallet,
     walletName,
     walletAvailable,
+    connecting,
+    previewWallet: preview ? preview.wallet ?? "Invalid" : null,
     txModeLabel: modeInfo.label,
     connect,
     disconnect,

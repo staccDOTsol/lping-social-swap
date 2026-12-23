@@ -11,13 +11,13 @@ import {
   fmtBpsPct,
   shortAddr,
 } from "../shared/useSwapLock.ts";
+import { tradeDisplay } from "../shared/tradeDisplay.ts";
+import { isHouse } from "../../core/uptake.ts";
 import "./arena.css";
 
 const WHIRLPOOL_PROG = "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc";
 const QUICK_SIZES = ["0.05", "0.1", "0.5", "1"] as const;
 const SLIP_STEPS = [10, 50, 100] as const;
-const TX_V1_MAX_BYTES = 4096;
-const TX_V0_MAX_BYTES = 1232;
 
 type ArenaTab = "Leaderboard" | "Live Tape" | "Tiers";
 type PickerSide = "in" | "out" | null;
@@ -40,14 +40,9 @@ function fmtAge(ts: number): string {
   return `${Math.floor(hr / 24)}d`;
 }
 
-function fmtSolFromLamports(lamportsStr: string | undefined): string {
-  if (!lamportsStr) return "~0.026";
-  const lam = Number(lamportsStr);
-  if (!Number.isFinite(lam) || lam < 0) return "~0.026";
-  return `~${(lam / 1e9).toFixed(3)}`;
-}
-
 export default function ArenaApp() {
+  const swap = useSwapLock("arena");
+  const trade = tradeDisplay(swap);
   const {
     state,
     inToken,
@@ -72,16 +67,15 @@ export default function ArenaApp() {
     quoteError,
     wallet,
     walletAvailable,
-    txModeLabel,
+    connecting,
     connect,
     disconnect,
     walletError,
     txStatus,
     lastTxResult,
     lastError,
-    executeSwapAndLock,
     shareOnXUrl,
-  } = useSwapLock("arena");
+  } = swap;
 
   const [tab, setTab] = useState<ArenaTab>("Leaderboard");
   const [pickerSide, setPickerSide] = useState<PickerSide>(null);
@@ -118,9 +112,10 @@ export default function ArenaApp() {
   const totalLockedUsd = state.hub.totalLockedUsd;
   const totalRakeUsd = state.hub.totalRakeUsd;
   const totalLocks = state.hub.totalLocks;
-  const uniqueSavers = state.hub.uniqueSavers;
-  const leaderboard = state.hub.leaderboard;
-  const recentLocks = state.hub.recentLocks;
+  const { available, uptake } = state.hub;
+  const snapshot = state.orcaSnapshotDate;
+  const leaderboard = available ? state.hub.leaderboard.filter(row => !row.house && !isHouse(row.wallet)) : [];
+  const recentLocks = available ? state.hub.recentLocks : [];
   const isStale = state.stale;
 
   const prices = state.prices;
@@ -129,26 +124,21 @@ export default function ArenaApp() {
   const numAmount = Number(amountUi);
   const inUsdEst = Number.isFinite(numAmount) && inPrice !== null ? numAmount * inPrice : null;
 
-  const netOutDisplay = quote
-    ? fmtUnits(quote.netUserOut, outToken.decimals, outToken.decimals > 6 ? 4 : 4)
-    : quoteError
-      ? "No route"
-      : "—";
-
   const outUsdDisplay = useMemo(() => {
-    if (!quote || outPrice === null) return null;
-    const units = Number(quote.netUserOut) / 10 ** outToken.decimals;
+    if (!quote || outPrice === null || isStale) return null;
+    const units = Number(trade.pending?.breakdown?.netUserOut ?? quote.netUserOut) / 10 ** outToken.decimals;
     return Number.isFinite(units) ? units * outPrice : null;
-  }, [quote, outPrice, outToken.decimals]);
+  }, [quote, outPrice, outToken.decimals, trade.pending, isStale]);
 
-  const priceImpact = quote ? Number(quote.priceImpactPct) : 0;
+  const priceImpact = quote ? Number(quote.priceImpactPct) : NaN;
   const impactHigh = Number.isFinite(priceImpact) && priceImpact >= 1.5;
 
-  const isV0Active = lastTxResult?.format === "v0" || (!lastTxResult && txModeLabel.toLowerCase().includes("v0"));
-  const wireMaxBytes = isV0Active ? TX_V0_MAX_BYTES : TX_V1_MAX_BYTES;
-  const wireLabel = isV0Active ? "Tx v0 · ALT" : "Tx v1 · Atomic";
-  const wireBytes = lastTxResult?.txBytesLength ?? quote?.estimatedTxBytes ?? 0;
-  const wireIsExact = Boolean(lastTxResult?.txBytesLength);
+  const { wireMaxBytes, wireLabel, pending, setupReason, busy } = trade;
+  const routeLabel = pending?.routeLabels?.[0] ?? quote?.routeLabels?.[0];
+  const wireBytes = trade.wireBytes ?? 0;
+  const wireIsExact = !!pending;
+  const sim = lastTxResult?.simulation;
+  const alert = lastError || walletError || quoteError || setupReason;
   const wirePct = Math.min(100, (wireBytes / wireMaxBytes) * 100);
   const wireOver = wireBytes > wireMaxBytes;
 
@@ -163,13 +153,7 @@ export default function ArenaApp() {
     );
   }, [tokQuery]);
 
-  const busy = txStatus === "building" || txStatus === "signing" || txStatus === "confirming";
   const allZero = inBps === 0 && outBps === 0;
-
-  const handlePrimaryCta = () => {
-    if (busy) return;
-    void executeSwapAndLock();
-  };
 
   const cycleSlippage = () => {
     const cur = SLIP_STEPS.indexOf(slippageBps as (typeof SLIP_STEPS)[number]);
@@ -178,22 +162,6 @@ export default function ArenaApp() {
 
   const inPct = `${((inBps / 255) * 100).toFixed(1)}%`;
   const outPct = `${((outBps / 255) * 100).toFixed(1)}%`;
-
-  const ctaMain =
-    txStatus === "building"
-      ? isV0Active
-        ? "Compiling Tx v0…"
-        : "Compiling Tx v1…"
-      : txStatus === "signing"
-        ? "Sign in wallet…"
-        : txStatus === "confirming"
-          ? "Confirming…"
-          : allZero
-            ? "Swap (0% Lock)"
-            : "Swap & Lock";
-
-  const ctaTag = busy ? "" : !wallet ? "Preview" : allZero ? "" : `${fmtBpsPct(inBps)} / ${fmtBpsPct(outBps)}`;
-  const totalLockUsdQuote = (quote?.inLock?.usdTotal ?? 0) + (quote?.outLock?.usdTotal ?? 0);
 
   return (
     <div className="arena-shell">
@@ -219,47 +187,51 @@ export default function ArenaApp() {
         </nav>
 
         <div className="arena-top-right">
-          <div className={`arena-live-pill tnum${isStale ? " stale" : ""}`}>
+          {!swap.previewWallet && <div className={`arena-live-pill tnum${isStale ? " stale" : ""}`}>
             <span className="arena-live-dot" aria-hidden="true" />
-            <span>{configsLive} Live</span>
-          </div>
-          <button
-            type="button"
-            className={`arena-connect-btn tnum${wallet ? " connected" : ""}`}
-            onClick={() => (wallet ? disconnect() : void connect())}
-          >
-            {wallet ? shortAddr(wallet) : walletAvailable ? "Connect" : "No Wallet"}
-          </button>
+            <span>{isStale ? "Price delay" : "Prices"}</span>
+          </div>}
+          {swap.previewWallet ? (
+            <span className="arena-read-only" title={swap.previewWallet}>Read only · {shortAddr(swap.previewWallet)}</span>
+          ) : !wallet && !walletAvailable ? (
+            <a className="arena-connect-btn" href="https://wallet.lping.fun">Get wallet</a>
+          ) : (
+            <button
+              type="button"
+              disabled={connecting || busy}
+              title={wallet ? `Disconnect ${wallet}` : "Connect wallet"}
+              className={`arena-connect-btn tnum${wallet ? " connected" : ""}`}
+              onClick={() => (wallet ? disconnect() : void connect())}
+            >
+              {connecting ? "Connecting…" : wallet ? shortAddr(wallet) : "Connect"}
+            </button>
+          )}
         </div>
       </header>
 
       {/* KPI Strip */}
       <section className="arena-kpis tnum" aria-label="Protocol metrics">
         <div className="arena-kpi">
-          <span className="arena-kpi-label">12Nq Configs</span>
-          <span className="arena-kpi-val">
-            {configsLive} / {configsIndexed}
-          </span>
-          <span className="arena-kpi-sub">Live · Indexed</span>
-        </div>
-        <div className="arena-kpi">
-          <span className="arena-kpi-label">Indexed Pools</span>
-          <span className="arena-kpi-val">{poolsIndexed.toLocaleString("en-US")}</span>
-          <span className="arena-kpi-sub">{activePools} active</span>
-        </div>
-        <div className="arena-kpi">
-          <span className="arena-kpi-label">Verified Locked</span>
-          <span className="arena-kpi-val accent">{fmtUsd(totalLockedUsd)}</span>
+          <span className="arena-kpi-label">Recorded locks</span>
+          <span className="arena-kpi-val accent">{available ? "~" + fmtUsd(totalLockedUsd) : "—"}</span>
           <span className="arena-kpi-sub">
-            {totalLocks > 0 ? `${totalLocks} locks · ${uniqueSavers} savers` : "Pre-launch"}
+            {!available ? "Feed unavailable" : uptake ? `${totalLocks} total · ${uptake.houseLocks} house` : `${totalLocks} total · all wallets`}
           </span>
         </div>
         <div className="arena-kpi">
-          <span className="arena-kpi-label">331n Rake</span>
-          <span className="arena-kpi-val">10% Forever</span>
-          <span className="arena-kpi-sub">
-            {totalRakeUsd > 0 ? `${fmtUsd(totalRakeUsd)} locked` : "Locked on Orca"}
-          </span>
+          <span className="arena-kpi-label">Unattributed wallets</span>
+          <span className="arena-kpi-val">{available ? uptake?.otherWallets ?? "—" : "—"}</span>
+          <span className="arena-kpi-sub">{available && uptake ? `${uptake.otherLocks} other locks` : "No breakdown"}</span>
+        </div>
+        <div className="arena-kpi">
+          <span className="arena-kpi-label">12Nq · {snapshot ?? "snapshot"}</span>
+          <span className="arena-kpi-val">{snapshot ? `${configsLive} / ${configsIndexed}` : "—"}</span>
+          <span className="arena-kpi-sub">{snapshot ? `${activePools} active · ${poolsIndexed} pools` : "Configs indexed"}</span>
+        </div>
+        <div className="arena-kpi">
+          <span className="arena-kpi-label">Protocol rake</span>
+          <span className="arena-kpi-val">10% of locks</span>
+          <span className="arena-kpi-sub">{available ? `${fmtUsd(totalRakeUsd)} recorded` : "Feed unavailable"}</span>
         </div>
       </section>
 
@@ -270,7 +242,7 @@ export default function ArenaApp() {
           <div className="arena-card-head">
             <span className="arena-card-title">Swap &amp; Lock</span>
             <span className="arena-route-pill tnum">
-              {quoteLoading ? "Quoting…" : quote?.routeLabels?.[0] ? `Jupiter · ${quote.routeLabels[0]}` : "Jupiter v1"}
+              {quoteLoading ? "Quoting…" : routeLabel ? `Jupiter · ${routeLabel}` : "Jupiter"}
             </span>
           </div>
 
@@ -281,7 +253,7 @@ export default function ArenaApp() {
                 <div className="arena-well-top">
                   <span className="arena-well-label">Sell</span>
                   <div className="arena-presets" role="group" aria-label="Quick sizes">
-                    {QUICK_SIZES.map((sz) => (
+                    {(inToken.decimals === 0 ? ["1", "2", "5", "10"] : QUICK_SIZES).map((sz) => (
                       <button
                         key={sz}
                         type="button"
@@ -325,8 +297,8 @@ export default function ArenaApp() {
                   />
                 </div>
                 <div className="arena-well-foot tnum">
-                  <span>{inToken.name}</span>
-                  <span>{inUsdEst !== null ? fmtUsd(inUsdEst) : "—"}</span>
+                  <a href={solscanAccount(inMint)} target="_blank" rel="noreferrer" title={inMint}>{inToken.name === inMint ? inToken.symbol : inToken.name} ↗</a>
+                  <span>{!isStale && inUsdEst !== null ? fmtUsd(inUsdEst) : "—"}</span>
                 </div>
               </div>
 
@@ -347,10 +319,10 @@ export default function ArenaApp() {
                   <span className="arena-well-label">Receive</span>
                   <div className="arena-meta-chips tnum">
                     <span className={`arena-chip${allZero ? "" : " accent"}`}>
-                      {allZero ? "No Lock" : `Lock ${fmtUsd(totalLockUsdQuote)}`}
+                      {allZero ? "No lock" : trade.lockUsd == null || isStale ? "LP lock" : `Lock ~${fmtUsd(trade.lockUsd)}`}
                     </span>
                     <span className={`arena-chip${impactHigh ? " danger" : ""}`}>
-                      {Number.isFinite(priceImpact) ? `${priceImpact.toFixed(2)}%` : "0.00%"} imp
+                      {Number.isFinite(priceImpact) ? `${priceImpact.toFixed(2)}%` : "—"} imp
                     </span>
                   </div>
                 </div>
@@ -372,13 +344,13 @@ export default function ArenaApp() {
                   </button>
                   <div
                     className={`arena-amt-out tnum${quoteLoading ? " loading" : ""}${quoteError ? " err" : ""}`}
-                    title={quote ? `${quote.netUserOut} atomic` : undefined}
+                    title={quote ? `${trade.pending?.breakdown?.netUserOut ?? quote.netUserOut} atomic` : undefined}
                   >
-                    {netOutDisplay}
+                    {trade.netOut}
                   </div>
                 </div>
                 <div className="arena-well-foot tnum">
-                  <span>{quote ? (quote.poolExists ? "Orca pool live" : "Creates Orca pool") : outToken.name}</span>
+                  <a href={solscanAccount(outMint)} target="_blank" rel="noreferrer" title={outMint}>{outToken.name === outMint ? outToken.symbol : outToken.name} ↗</a>
                   <span>{outUsdDisplay !== null ? fmtUsd(outUsdDisplay) : "—"}</span>
                 </div>
               </div>
@@ -403,8 +375,8 @@ export default function ArenaApp() {
                   onChange={(e) => setInBps(Number(e.target.value))}
                 />
                 <div className="arena-slider-sub tnum">
-                  <span>90% you{quote ? ` · ${fmtUnits(quote.inLock.userSave, inToken.decimals, 4)}` : ""}</span>
-                  <span>10% 331n</span>
+                  <span>{inBps ? "90% you" : "Skipped"}{quote && inBps > 0 ? ` · ${fmtUnits(pending?.breakdown?.inLock?.userSave ?? quote.inLock.userSave, inToken.decimals, 4)}` : ""}</span>
+                  {inBps > 0 && <span>10% rake</span>}
                 </div>
               </div>
 
@@ -425,18 +397,17 @@ export default function ArenaApp() {
                   onChange={(e) => setOutBps(Number(e.target.value))}
                 />
                 <div className="arena-slider-sub tnum">
-                  <span>90% you{quote ? ` · ${fmtUnits(quote.outLock.userSave, outToken.decimals, 4)}` : ""}</span>
-                  <span>10% 331n</span>
+                  <span>{outBps ? "90% you" : "Skipped"}{quote && outBps > 0 ? ` · ${fmtUnits(pending?.breakdown?.outLock?.userSave ?? quote.outLock.userSave, outToken.decimals, 4)}` : ""}</span>
+                  {outBps > 0 && <span>10% rake</span>}
                 </div>
               </div>
             </div>
 
-            {/* Fee Tier Pills (3x2 balanced for 6 live 12Nq tiers) */}
-            <div>
-              <div className="arena-section-head">
-                <span>Orca Fee Tier (12Nq)</span>
-                <span className="mono">{activeTier.config.slice(0, 6)}… · ts{activeTier.tickSpacing}</span>
-              </div>
+            <details className="arena-tier-picker">
+              <summary className="arena-section-head">
+                <span>Orca fee tier · {(activeTier.baseFeeBps / 100).toFixed(2)}%</span>
+                <span className="mono">{activeTier.config.slice(0, 6)}… · ts{activeTier.tickSpacing} ▾</span>
+              </summary>
               <div className="arena-tier-grid" role="group" aria-label="12Nq fee tiers">
                 {VERIFIED_12NQ_TIERS.map((tier) => (
                   <button
@@ -450,12 +421,12 @@ export default function ArenaApp() {
                       <span className="arena-tier-meta">ts{tier.tickSpacing}</span>
                     </span>
                     <span className="arena-tier-meta">
-                      {tier.config.slice(0, 5)}… · {tier.poolCountHint} pools
+                      {tier.config.slice(0, 5)}… · ~{tier.poolCountHint} pools
                     </span>
                   </button>
                 ))}
               </div>
-            </div>
+            </details>
 
             {/* Single Clean Wire-Size Progress Bar */}
             <div className="arena-wire-row">
@@ -463,13 +434,14 @@ export default function ArenaApp() {
                 <span className="arena-wire-label">{wireLabel}</span>
                 <span className={`arena-wire-num mono${wireOver ? " over" : ""}`}>
                   {wireBytes > 0 ? `${wireIsExact ? "" : "~"}${wireBytes.toLocaleString("en-US")}` : "—"} / {wireMaxBytes.toLocaleString("en-US")} B
-                  {lastTxResult?.accountCount ? ` · ${lastTxResult.accountCount} accts` : ""}
+                  {pending?.accountCount ? ` · ${pending.accountCount} accts` : ""}
                 </span>
               </div>
               <div
                 className="arena-wire-track"
                 role="progressbar"
-                aria-valuenow={wireBytes}
+                aria-label="Transaction size in bytes"
+                aria-valuenow={Math.min(wireBytes, wireMaxBytes)}
                 aria-valuemin={0}
                 aria-valuemax={wireMaxBytes}
               >
@@ -480,73 +452,54 @@ export default function ArenaApp() {
               </div>
             </div>
 
-            {/* Single Calm Disclosure Line */}
-            <div className="arena-disclosure tnum">
-              <span>
-                Rent <strong>{fmtSolFromLamports(quote?.estimatedRentLamports)} SOL</strong>
-              </span>
-              <span>·</span>
+            <div className="arena-disclosure tnum" aria-label="Transaction disclosures">
+              <span>{trade.signerLabel}</span>
               <button type="button" className="arena-slip-btn" onClick={cycleSlippage} title="Cycle slippage">
-                Slip {(slippageBps / 100).toFixed(1)}%
+                Slip {slippageBps / 100}%
               </button>
+              {trade.minOut && <strong>Min {trade.minOut} {outToken.symbol}</strong>}
+              <span>LP rent ~{trade.rentSol} SOL</span>
+              <span>{trade.feeSol == null ? "Fee at simulation" : `Fee ${trade.feeSol} SOL`}</span>
               {!allZero && (
                 <>
-                  <span>·</span>
-                  <span>
-                    <strong>+0.0001 SOL</strong> RPC pool
-                  </span>
-                </>
-              )}
-              {txModeLabel && (
-                <>
-                  <span>·</span>
-                  <span>{txModeLabel}</span>
+                  <strong title={trade.pool}>Permanent LP{trade.pool ? ` ${shortAddr(trade.pool)}` : ""}</strong>
+                  <a href={solscanAccount(trade.rakeVault)} target="_blank" rel="noreferrer">10% to {shortAddr(trade.rakeVault)} ↗</a>
+                  <span>+{trade.rpcSol} SOL Holosol RPC</span>
                 </>
               )}
             </div>
+
+            {alert && (
+              <div className="arena-receipt error" role="alert">{alert}</div>
+            )}
 
             {/* Primary CTA */}
             <button
               type="button"
               className={`arena-cta${allZero ? " zero" : ""}`}
-              disabled={busy}
-              onClick={handlePrimaryCta}
+              disabled={trade.disabled}
+              onClick={trade.onCta}
             >
-              <span>{ctaMain}</span>
-              {ctaTag && <span className="arena-cta-tag">{ctaTag}</span>}
+              <span>{trade.cta}</span>
             </button>
 
             {/* Execution Receipt */}
-            {(walletError || lastError || lastTxResult) && (
+            {!busy && lastTxResult && (
               <div
-                className={`arena-receipt tnum${
-                  txStatus === "confirmed"
-                    ? " confirmed"
-                    : txStatus === "error"
-                      ? " error"
-                      : ""
-                }`}
+                role="status"
+                className={`arena-receipt tnum${sim?.ok === false ? " error" : lastTxResult.signature ? " confirmed" : ""}`}
               >
                 <div className="arena-receipt-head">
-                  <span>
-                    {txStatus === "confirmed"
-                      ? "Confirmed on-chain"
-                      : txStatus === "previewed"
-                        ? `${isV0Active ? "Tx v0 (ALT)" : "Tx v1 (0x81)"} compiled`
-                        : "Execution alert"}
+                  <span>{lastTxResult.signature ? "Last swap confirmed" : sim?.ok === false ? "Preview failed" : "Unsigned preview"}</span>
+                  <span className="mono">
+                    {lastTxResult.txBytesLength} B · {lastTxResult.accountCount} accts
                   </span>
-                  {lastTxResult?.txBytesLength !== undefined && (
-                    <span className="mono">
-                      {lastTxResult.txBytesLength} B · {lastTxResult.accountCount ?? "?"} accts
-                    </span>
-                  )}
                 </div>
-                {walletError && <div>{walletError}</div>}
-                {lastError && <div>{lastError}</div>}
+                {lastTxResult.receiptRecorded === false && <div>Feed update failed · Check the signature below.</div>}
                 {lastTxResult?.walletSupportNote && <div>{lastTxResult.walletSupportNote}</div>}
                 {lastTxResult?.simulation?.attempted && (
                   <div style={{ color: lastTxResult.simulation.ok ? "var(--accent-hi)" : "var(--danger)" }}>
-                    Simulation: {lastTxResult.simulation.ok ? "OK" : lastTxResult.simulation.err ?? "Failed"}
+                    Simulation · {lastTxResult.simulation.ok ? "OK" : lastTxResult.simulation.err ?? "Failed"}
                     {lastTxResult.simulation.unitsConsumed !== null
                       ? ` · ${lastTxResult.simulation.unitsConsumed.toLocaleString("en-US")} CU`
                       : ""}
@@ -556,7 +509,6 @@ export default function ArenaApp() {
                 )}
                 {lastTxResult?.signature && (
                   <div>
-                    Signature:{" "}
                     <a
                       className="mono"
                       href={lastTxResult.explorerUrl || solscanTx(lastTxResult.signature)}
@@ -597,8 +549,8 @@ export default function ArenaApp() {
               {tab === "Leaderboard" &&
                 (leaderboard.length === 0 ? (
                   <div className="arena-empty">
-                    <span className="arena-empty-title">No confirmed locks yet</span>
-                    <span className="arena-empty-sub">Verified mainnet receipts only</span>
+                    <span className="arena-empty-title">{available ? "No other wallets ranked" : "Leaderboard unavailable"}</span>
+                    <span className="arena-empty-sub">House addresses excluded</span>
                   </div>
                 ) : (
                   <div className="arena-table-wrap">
@@ -630,7 +582,7 @@ export default function ArenaApp() {
                             </td>
                             <td className="num arena-dim">{row.lockCount}</td>
                             <td className="num arena-dim">{row.streakDays}d</td>
-                            <td className="num arena-usd-val">{fmtUsd(row.usdLocked)}</td>
+                            <td className="num arena-usd-val">~{fmtUsd(row.usdLocked)}</td>
                           </tr>
                         ))}
                       </tbody>
@@ -641,8 +593,7 @@ export default function ArenaApp() {
               {tab === "Live Tape" &&
                 (recentLocks.length === 0 ? (
                   <div className="arena-empty">
-                    <span className="arena-empty-title">No confirmed locks yet</span>
-                    <span className="arena-empty-sub">Verified on-chain via getTransaction</span>
+                    <span className="arena-empty-title">{available ? "No recorded locks" : "Lock feed unavailable"}</span>
                   </div>
                 ) : (
                   <div className="arena-table-wrap">
@@ -661,12 +612,12 @@ export default function ArenaApp() {
                           <tr key={r.sig}>
                             <td className="arena-dim">{fmtAge(r.ts)}</td>
                             <td style={{ fontWeight: 500 }}>
-                              {r.inSymbol || "—"} → {r.outSymbol || "—"}
+                              {r.inSymbol || "—"} → {r.outSymbol || "—"}{(r.house || isHouse(r.wallet)) && " · House"}
                             </td>
                             <td className="num arena-dim">
                               {fmtBpsPct(r.inBps)}/{fmtBpsPct(r.outBps)}
                             </td>
-                            <td className="num arena-usd-val">{fmtUsd(r.usdLocked)}</td>
+                            <td className="num arena-usd-val">{!r.verifiedDeposits && "~"}{fmtUsd(r.usdLocked)}</td>
                             <td className="num">
                               <a
                                 className="arena-row-link mono"
@@ -692,7 +643,7 @@ export default function ArenaApp() {
                         <th>Config</th>
                         <th className="num">Fee</th>
                         <th className="num">Spacing</th>
-                        <th className="num">Pools</th>
+                        <th className="num">Pools ~</th>
                         <th className="num" />
                       </tr>
                     </thead>
@@ -753,7 +704,7 @@ export default function ArenaApp() {
                 </a>
               </div>
               <div className="arena-proof-row">
-                <span className="arena-proof-role">331n Rake Vault</span>
+                <span className="arena-proof-role">Rake fee recipient</span>
                 <a className="arena-proof-addr mono" href={solscanAccount(RAKE_RECIPIENT_331N)} target="_blank" rel="noreferrer">
                   331nEBz4… ↗
                 </a>

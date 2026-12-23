@@ -1,3 +1,4 @@
+import { readMint, validateLockMints } from "../core/mint.ts";
 import { pickPosition } from "../core/rake.ts";
 import {
   ORCA_WHIRLPOOL_PROGRAM_ID,
@@ -834,18 +835,9 @@ export async function resolveRakeAndUserPositions(params: {
   };
 }
 
-export function decodeMint(account: RpcAccountInfo | null) {
-  if (!account || ![TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID].includes(account.owner)) {
-    throw new Error("Missing or unsupported mint");
-  }
-  const d = decodeBase64(Array.isArray(account.data) ? account.data[0] : account.data);
-  // A Token-2022 account with extensions carries an account-type byte after
-  // the padded SPL base. A token account is not a mint.
-  if (d[45] !== 1 || (d.length !== 82 &&
-      !(account.owner === TOKEN_2022_PROGRAM_ID && d.length > 165 && d[165] === 1))) {
-    throw new Error("Expected an initialized mint");
-  }
-  return { program: account.owner, decimals: d[44] };
+export function decodeMint(account: RpcAccountInfo | null, address = "") {
+  const token = readMint(address, account);
+  return { ...token, program: account!.owner };
 }
 
 // Quotes and builds must use the same pool, mints, side and range checks.
@@ -863,8 +855,9 @@ export async function lockState(params: {
 }) {
   const { rpcUrls, whirlpool, tier, mintA, mintB, inIsA, inBps, outBps, user } = params;
   const { context, value: [pool, a, b] } = await confirmedAccounts(rpcUrls, [whirlpool, mintA, mintB]);
-  const tokenA = decodeMint(a);
-  const tokenB = decodeMint(b);
+  const tokenA = decodeMint(a, mintA);
+  const tokenB = decodeMint(b, mintB);
+  validateLockMints(inIsA ? tokenA : tokenB, inIsA ? tokenB : tokenA, inBps, outBps);
   const wpSnap = decodeWhirlpoolAccount(whirlpool, pool);
   const needsLock = inBps > 0 || outBps > 0;
   if (needsLock) {

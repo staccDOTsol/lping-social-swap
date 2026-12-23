@@ -1443,3 +1443,22 @@ body {
     font-size: 20px;
   }
 }
+
+.jup-setup {
+  margin: 4px 0 10px;
+  font-size: 13px;
+  line-height: 1.4;
+  text-align: center;
+  color: #ffce80;
+}
+.jup-disclosure-row { gap: 5px 12px; flex-wrap: wrap; }
+.jup-disc-item { white-space: normal; overflow-wrap: anywhere; }
+.jup-cta { text-transform: uppercase; }
+
+.jup-connect-btn { text-decoration: none; }
+.jup-split-badge { overflow-wrap: anywhere; }
+@media (max-width: 460px) {
+  .jup-hero-stats { gap: 3px; }
+  .jup-stat-chip { padding-inline: 6px; font-size: 9px; }
+  .jup-live-pill { display: none; }
+}

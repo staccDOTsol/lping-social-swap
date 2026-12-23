@@ -10,8 +10,9 @@ import {
   fmtUsd,
   fmtBpsPct,
   shortAddr,
-  type TxStatus,
 } from "../shared/useSwapLock.ts";
+import { isHouse } from "../../core/uptake.ts";
+import { tradeDisplay } from "../shared/tradeDisplay.ts";
 import "./jup.css";
 
 const QUICK_AMOUNTS = ["0.05", "0.1", "0.5", "1"] as const;
@@ -29,20 +30,9 @@ function relTime(ts?: number): string {
   return `${Math.floor(sec / 86400)}d`;
 }
 
-function txPhaseLabel(status: TxStatus): string | null {
-  switch (status) {
-    case "building":
-      return "CHECKING SWAP…";
-    case "signing":
-      return "WALLET APPROVAL…";
-    case "confirming":
-      return "CONFIRMING…";
-    default:
-      return null;
-  }
-}
-
 export default function JupApp() {
+  const swap = useSwapLock("jup");
+  const trade = tradeDisplay(swap);
   const {
     state,
     inToken,
@@ -67,17 +57,15 @@ export default function JupApp() {
     quoteError,
     refreshQuote,
     wallet,
-    preview,
-    txModeLabel,
+    walletName, connecting,
     connect,
     disconnect,
     walletError,
     txStatus,
     lastTxResult,
     lastError,
-    executeSwapAndLock,
     shareOnXUrl,
-  } = useSwapLock("jup");
+  } = swap;
 
   const [tab, setTab] = useState<BoardTab>("locks");
   const [modalSide, setModalSide] = useState<ModalSide>(null);
@@ -119,48 +107,23 @@ export default function JupApp() {
     [tiers, tierId]
   );
 
-  const configsLive = state.orca12Nq.configsLive;
+  const { available, uptake } = state.hub;
+  const { pending, pool } = trade;
+  const inLock = pending?.breakdown?.inLock ?? quote?.inLock;
+  const outLock = pending?.breakdown?.outLock ?? quote?.outLock;
   const totalLockedUsd = state.hub.totalLockedUsd;
   const recentLocks = state.hub.recentLocks;
   const leaderboard = state.hub.leaderboard;
   const whirlpoolProgram = state.constants.whirlpoolProgram;
   const shareUrl = useMemo(() => shareOnXUrl(), [shareOnXUrl]);
 
-  const pending = lastTxResult?.signature ? null : lastTxResult;
-  const netOut = pending?.breakdown?.netUserOut ?? quote?.netUserOut;
-  const minOut = pending?.breakdown?.minOut;
-  const outDisplay = typeof netOut === "string"
-    ? fmtUnits(netOut, outToken.decimals, outToken.decimals <= 6 ? 4 : 5)
-    : "—";
-
-  const outUsd = useMemo(() => {
-    if (!netOut || !outPrice) return 0;
-    const units = Number(netOut) / 10 ** outToken.decimals;
-    return Number.isFinite(units) ? units * outPrice : 0;
-  }, [netOut, outPrice, outToken.decimals]);
-
-  const inLock = pending?.breakdown?.inLock ?? quote?.inLock;
-  const outLock = pending?.breakdown?.outLock ?? quote?.outLock;
-  const inLockUsd = inLock?.usdTotal ?? (inUsd * inBps) / 10_000;
-  const outLockUsd = outLock?.usdTotal ?? (outUsd * outBps) / 10_000;
-  const totalLockUsdPreview = inLockUsd + outLockUsd;
-
+  const outDisplay = trade.netOut;
+  const outUsd = outPrice * Number(pending?.breakdown?.netUserOut ?? quote?.netUserOut ?? 0) / 10 ** outToken.decimals;
   const bothZero = inBps === 0 && outBps === 0;
-  const v0 = pending ? pending.format === "v0" : txModeLabel.startsWith("v0");
-  const size = pending ? `${pending.txBytesLength} B` : !v0 && quote ? `~${quote.estimatedTxBytes} B` : null;
-  const rent = pending?.disclosure?.estimatedRentLamports ?? quote?.estimatedRentLamports;
-  const rentSol = rent != null ? fmtUnits(String(rent), 9, 9) : bothZero ? "0" : "—";
-  const signers = pending?.disclosure?.signerCount;
-  const pool = pending?.whirlpool ?? quote?.whirlpool;
-
   const routeChip = useMemo(() => {
-    const labels = pending?.routeLabels ?? quote?.routeLabels;
-    if (labels?.length) {
-      const top = labels.slice(0, 2).join(" · ");
-      return `${top} · 12Nq`;
-    }
-    return "Jup v1 · Orca 12Nq";
-  }, [pending, quote]);
+    const routes = pending?.routeLabels ?? quote?.routeLabels;
+    return routes?.length ? routes.slice(0, 2).join(" · ") : "Jupiter";
+  }, [quote, pending]);
 
   const filteredTokens = useMemo(() => {
     const q = tokenQuery.trim().toLowerCase();
@@ -172,27 +135,6 @@ export default function JupApp() {
         t.mint.toLowerCase().includes(q)
     );
   }, [tokenQuery]);
-
-  const busyLabel = txPhaseLabel(txStatus);
-  const isBusy = busyLabel !== null;
-
-  const setup = !pending && !bothZero && quote?.setupRequired;
-  const missing = [
-    quote?.rakePositionsReady?.in === false && inToken.symbol,
-    quote?.rakePositionsReady?.out === false && outToken.symbol,
-  ].filter(Boolean).join(" + ");
-  const ctaLabel = useMemo(() => {
-    if (busyLabel) return busyLabel;
-    if (setup) return "CHECK LP SETUP";
-    if (!wallet || txModeLabel === "Preview") return bothZero ? "PREVIEW SWAP" : "PREVIEW SWAP & LOCK";
-    if (bothZero) return "SWAP (0% LOCK)";
-    return "SIGN & LOCK";
-  }, [busyLabel, bothZero, wallet, txModeLabel, setup]);
-
-  const onCtaClick = async () => {
-    if (isBusy) return;
-    await executeSwapAndLock();
-  };
 
   const handleFlip = () => {
     setFlipped((f) => !f);
@@ -224,7 +166,7 @@ export default function JupApp() {
     return `linear-gradient(90deg, #c7f284 0%, #22d3ee ${pct}%, #223042 ${pct}%, #223042 100%)`;
   };
 
-  const activeError = preview?.error || lastError || walletError;
+  const activeError = lastError || walletError;
   const sim = lastTxResult?.simulation;
 
   return (
@@ -264,15 +206,11 @@ export default function JupApp() {
           </nav>
 
           <div className="jup-nav-right">
-            {!preview && <span className="jup-live-pill" title="Orca 12Nq live configs">
-              <span className="jup-live-dot" />
-              <span>Live</span>
-              <span className="jup-live-count">· {configsLive}</span>
-            </span>}
-            {preview ? (
-              <span className="jup-live-pill" title={preview.wallet ?? ""}>
-                Read only {preview.wallet && shortAddr(preview.wallet)}
-              </span>
+            <span className="jup-live-pill" title={walletName || "Quote status"}>
+              {walletName ?? (quoteLoading ? "Quoting…" : quote ? "Quoted" : "Preview")}
+            </span>
+            {swap.previewWallet ? (
+              <span className="jup-connect-btn">Read only · {shortAddr(swap.previewWallet)}</span>
             ) : wallet ? (
               <button
                 type="button"
@@ -283,13 +221,16 @@ export default function JupApp() {
                 <span className="jup-wallet-dot" />
                 <span>{shortAddr(wallet)}</span>
               </button>
+            ) : !swap.walletAvailable ? (
+              <a className="jup-connect-btn" href="https://wallet.lping.fun">Get wallet</a>
             ) : (
               <button
                 type="button"
                 className="jup-connect-btn"
+                disabled={connecting || trade.busy}
                 onClick={() => connect()}
               >
-                Connect
+                {connecting ? "Connecting…" : "Connect"}
               </button>
             )}
           </div>
@@ -304,12 +245,12 @@ export default function JupApp() {
           </h1>
           <div className="jup-hero-stats">
             <span className="jup-stat-chip">
-              <span>LOCKED</span>
-              <strong>{fmtUsd(totalLockedUsd)}</strong>
+              <span>RECORDED</span>
+              <strong>{available ? "~" + fmtUsd(totalLockedUsd) : "—"}</strong>
             </span>
             <span className="jup-stat-chip">
-              <strong>{configsLive}</strong>
-              <span>12Nq</span>
+              <strong>{available ? state.hub.totalLocks : "—"}</strong>
+              <span>LOCKS{available && uptake?.houseLocks ? " · " + uptake.houseLocks + " HOUSE" : ""}</span>
             </span>
           </div>
         </div>
@@ -398,7 +339,7 @@ export default function JupApp() {
                   >
                     {inToken.symbol[0]}
                   </span>
-                  <span>{inToken.symbol}</span>
+                  <span title={inMint}>{inToken.symbol}</span>
                   {inToken.badge && <span className="jup-t22-tag">{inToken.badge}</span>}
                   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4">
                     <polyline points="6 9 12 15 18 9" />
@@ -421,10 +362,10 @@ export default function JupApp() {
               </div>
 
               <div className="jup-leg-foot">
-                <span>{inUsd > 0 ? fmtUsd(inUsd) : "—"}</span>
+                <span>{inUsd > 0 ? (state.stale ? "~" : "") + fmtUsd(inUsd) : "—"}</span>
                 <span className={`jup-delta-pill ${inBps === 0 ? "is-off" : ""}`}>
-                  {inBps > 0 && inLock
-                    ? `LOCK −${fmtUnits(inLock.total, inToken.decimals, 4)} ${inToken.symbol}`
+                  {inBps > 0 && quote
+                    ? `LOCK −${fmtUnits(inLock!.total, inToken.decimals, inToken.decimals)} ${inToken.symbol}`
                     : inBps > 0
                       ? `IN LOCK ${fmtBpsPct(inBps)}`
                       : "LOCK OFF"}
@@ -471,7 +412,7 @@ export default function JupApp() {
                   >
                     {outToken.symbol[0]}
                   </span>
-                  <span>{outToken.symbol}</span>
+                  <span title={outMint}>{outToken.symbol}</span>
                   {outToken.badge && <span className="jup-t22-tag">{outToken.badge}</span>}
                   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4">
                     <polyline points="6 9 12 15 18 9" />
@@ -485,14 +426,14 @@ export default function JupApp() {
 
               <div className="jup-leg-foot">
                 <span>
-                  {outUsd > 0 ? fmtUsd(outUsd) : "—"}
-                  {!pending && quote?.priceImpactPct !== undefined && Number(quote.priceImpactPct) > 0.05
+                  {outUsd > 0 ? (state.stale ? "~" : "") + fmtUsd(outUsd) : "—"}
+                  {quote?.priceImpactPct !== undefined && Number(quote.priceImpactPct) > 0.05
                     ? ` · ${Number(quote.priceImpactPct).toFixed(2)}% imp`
                     : ""}
                 </span>
                 <span className={`jup-delta-pill ${outBps === 0 ? "is-off" : ""}`}>
-                  {outBps > 0 && outLock
-                    ? `LOCK −${fmtUnits(outLock.total, outToken.decimals, 4)} ${outToken.symbol}`
+                  {outBps > 0 && quote
+                    ? `LOCK −${fmtUnits(outLock!.total, outToken.decimals, outToken.decimals)} ${outToken.symbol}`
                     : outBps > 0
                       ? `OUT LOCK ${fmtBpsPct(outBps)}`
                       : "LOCK OFF"}
@@ -512,7 +453,7 @@ export default function JupApp() {
                 <span>Lock Forever · Orca 12Nq</span>
               </span>
               <span className={`jup-lock-total-pill ${bothZero ? "is-off" : ""}`}>
-                {bothZero ? "LOCK OFF" : totalLockUsdPreview > 0 ? `~${fmtUsd(totalLockUsdPreview)} to lock` : "LP lock"}
+                {bothZero ? "LOCK OFF" : trade.lockUsd == null ? "LP estimate —" : `~${fmtUsd(trade.lockUsd)} to lock`}
               </span>
             </div>
 
@@ -546,11 +487,11 @@ export default function JupApp() {
                 <span className={`jup-split-badge ${inBps === 0 ? "is-off" : ""}`}>
                   {inBps === 0
                     ? "0 bps · skipped"
-                    : inLock
-                      ? `90% you (${fmtUnits(inLock.userSave, inToken.decimals, 4)}) · 10% vault (${fmtUnits(inLock.rake331n, inToken.decimals, 5)})`
+                    : quote
+                      ? `90% you (${fmtUnits(inLock!.userSave, inToken.decimals, inToken.decimals)}) · 10% vault (${fmtUnits(inLock!.rake331n, inToken.decimals, inToken.decimals)})`
                       : "90% you · 10% vault"}
                 </span>
-                <span>{inBps} / 255 bps</span>
+
               </div>
             </div>
 
@@ -584,11 +525,11 @@ export default function JupApp() {
                 <span className={`jup-split-badge ${outBps === 0 ? "is-off" : ""}`}>
                   {outBps === 0
                     ? "0 bps · skipped"
-                    : outLock
-                      ? `90% you (${fmtUnits(outLock.userSave, outToken.decimals, 4)}) · 10% vault (${fmtUnits(outLock.rake331n, outToken.decimals, 5)})`
+                    : quote
+                      ? `90% you (${fmtUnits(outLock!.userSave, outToken.decimals, outToken.decimals)}) · 10% vault (${fmtUnits(outLock!.rake331n, outToken.decimals, outToken.decimals)})`
                       : "90% you · 10% vault"}
                 </span>
-                <span>{outBps} / 255 bps</span>
+
               </div>
             </div>
           </div>
@@ -596,68 +537,31 @@ export default function JupApp() {
           {/* ── Compact Truthful Pre-Approval Row ── */}
           <div className="jup-disclosure-row" aria-label="Transaction disclosures">
             <span className="jup-disc-item">
-              {pending?.isPreviewOnly ? "Preview · v1" : txModeLabel}{size ? ` · ${size}` : ""} / {v0 ? "1232" : "4096"} B
+              {trade.wireLabel}{trade.wireBytes ? ` · ${pending ? "" : "~"}${trade.wireBytes}/${trade.wireMaxBytes} B` : ""}
             </span>
-            {typeof signers === "number" && (
-              <span className="jup-disc-item">
-                {preview ? "Preview wallet" : wallet ? "Wallet" : "Sample wallet"}{signers > 1 ? ` + ${signers - 1} mint${signers === 2 ? "" : "s"}` : " only"}
-              </span>
-            )}
-            {pending?.simulation?.fee != null && (
-              <span className="jup-disc-item">Fee {fmtUnits(String(pending.simulation.fee), 9, 9)} SOL</span>
-            )}
-            {typeof minOut === "string" && (
-              <span className="jup-disc-item">Min {fmtUnits(minOut, outToken.decimals, outToken.decimals)} {outToken.symbol}</span>
-            )}
-            <span className="jup-disc-item">Rent ~{rentSol} SOL</span>
-            {!bothZero && (
-              <>
-                <span className="jup-disc-sep">|</span>
-                <span
-                  className="jup-disc-item is-lime"
-                  title="Holosol x402 ridealong (~60 credits pooled into shared RPC)"
-                >
-                  +0.0001 SOL RPC pool
-                </span>
-              </>
-            )}
-            <span className="jup-disc-sep">|</span>
-            <span className="jup-disc-item">
-              {activeTier.isAdaptive ? `12Nq Adaptive · ts${activeTier.tickSpacing}` : `12Nq · ts${activeTier.tickSpacing}`}
-            </span>
-            <span className="jup-disc-sep">|</span>
-            <span className="jup-disc-item">
-              Slip {(slippageBps / 100).toFixed(slippageBps % 100 === 0 ? 0 : 1)}%
-            </span>
-            {!bothZero && (
+            <span className="jup-disc-item">{trade.signerLabel}</span>
+            <span className="jup-disc-item">Slip {slippageBps / 100}%</span>
+            {trade.minOut && <span className="jup-disc-item">Min {trade.minOut} {outToken.symbol}</span>}
+            <span className="jup-disc-item">Fee {trade.feeSol == null ? "at simulation" : trade.feeSol + " SOL"}</span>
+            <span className="jup-disc-item">Rent ~{trade.rentSol} SOL</span>
+            {!bothZero && <>
+              <span className="jup-disc-item">+{trade.rpcSol} SOL RPC pool</span>
               <span className="jup-disc-item is-lime" title={pool}>
-                Permanent LP{pool ? ` ${shortAddr(pool)}` : ""}
+                Permanent LP{pool ? " " + shortAddr(pool) : ""} · 10% to {shortAddr(trade.rakeVault)}
               </span>
-            )}
-            {!bothZero && (
-              <span className="jup-disc-item">
-                10% rake · fees → 331n
-              </span>
-            )}
-            {setup && (
-              <>
-                <span className="jup-disc-sep">|</span>
-                <span className="jup-disc-item is-warn">
-                  {quote?.poolExists ? `${missing} LP position needed` : "Pool setup required"}
-                </span>
-              </>
-            )}
+            </>}
           </div>
+          {trade.setupReason && <div className="jup-setup" role="status">{trade.setupReason}</div>}
 
           {/* ── ONE Primary CTA ── */}
           <button
             type="button"
             className="jup-cta"
-            onClick={onCtaClick}
-            disabled={isBusy || amtNum <= 0 || inToken.decimals < 0 || outToken.decimals < 0 || Boolean(preview?.error)}
+            onClick={trade.onCta}
+            disabled={trade.disabled}
           >
-            {isBusy && <span className="jup-cta-spinner" aria-hidden="true" />}
-            <span>{ctaLabel}</span>
+            {trade.busy && <span className="jup-cta-spinner" aria-hidden="true" />}
+            <span>{trade.cta}</span>
           </button>
 
           {/* ── Live Feedback / Receipt ── */}
@@ -704,6 +608,7 @@ export default function JupApp() {
                   ×
                 </button>
               </div>
+              {lastTxResult?.receiptRecorded === false && <div>Confirmed on chain · Feed update failed</div>}
               {lastTxResult && (
                 <>
                   {lastTxResult.walletSupportNote && (
@@ -721,14 +626,14 @@ export default function JupApp() {
                         Solscan ↗
                       </a>
                     )}
-                    <a
+                    {!bothZero && <a
                       className="jup-inline-link"
                       href={`https://solscan.io/account/${lastTxResult.whirlpool}`}
                       target="_blank"
                       rel="noreferrer"
                     >
                       Pool {shortAddr(lastTxResult.whirlpool)} ↗
-                    </a>
+                    </a>}
                     <a
                       className="jup-inline-link"
                       href={shareUrl}
@@ -764,7 +669,7 @@ export default function JupApp() {
                 className={`jup-tab ${tab === "savers" ? "is-active" : ""}`}
                 onClick={() => setTab("savers")}
               >
-                Top Savers
+                Wallets
               </button>
               <button
                 type="button"
@@ -791,9 +696,10 @@ export default function JupApp() {
           </div>
 
           <div className="jup-board-body">
-            {tab === "locks" &&
+            {tab !== "tiers" && !available && <div className="jup-empty">Recorded activity unavailable</div>}
+            {tab === "locks" && available &&
               (recentLocks.length === 0 ? (
-                <div className="jup-empty">0 confirmed locks yet — be first</div>
+                <div className="jup-empty">No recorded locks</div>
               ) : (
                 <div className="jup-list">
                   {recentLocks.map((lock) => (
@@ -805,7 +711,7 @@ export default function JupApp() {
                             {lock.inSymbol}/{lock.outSymbol}
                           </div>
                           <div className="jup-row-sub">
-                            {shortAddr(lock.wallet)} · {relTime(lock.ts)}
+                            {shortAddr(lock.wallet)} · {lock.house || isHouse(lock.wallet) ? "House" : "Unattributed"} · {relTime(lock.ts)}
                           </div>
                         </div>
                       </div>
@@ -813,7 +719,7 @@ export default function JupApp() {
                         {fmtBpsPct(lock.inBps)} / {fmtBpsPct(lock.outBps)}
                       </div>
                       <div className="jup-row-end">
-                        <span className="jup-lime-text">{fmtUsd(lock.usdLocked)}</span>
+                        <span className="jup-lime-text">{!lock.verifiedDeposits && "~"}{fmtUsd(lock.usdLocked)}</span>
                         <a
                           className="jup-inline-link"
                           href={`https://solscan.io/tx/${lock.sig}`}
@@ -828,9 +734,9 @@ export default function JupApp() {
                 </div>
               ))}
 
-            {tab === "savers" &&
+            {tab === "savers" && available &&
               (leaderboard.length === 0 ? (
-                <div className="jup-empty">0 confirmed locks yet — be first</div>
+                <div className="jup-empty">No recorded locks</div>
               ) : (
                 <div className="jup-list">
                   {leaderboard.map((entry, idx) => (
@@ -845,7 +751,7 @@ export default function JupApp() {
                         </div>
                       </div>
                       <div className="jup-row-mid">
-                        {entry.streakDays ? `${entry.streakDays}d streak` : "verified"}
+                        {entry.house || isHouse(entry.wallet) ? "House" : "Unattributed"}
                       </div>
                       <div className="jup-row-end">
                         <span className="jup-lime-text">{fmtUsd(entry.usdLocked)}</span>
@@ -878,7 +784,7 @@ export default function JupApp() {
                         </div>
                       </div>
                       <div className="jup-row-mid">
-                        {tier.poolCountHint} pools
+                        ~{tier.poolCountHint} pools · Dec 20
                       </div>
                       <div className="jup-row-end">
                         {isActive && <span className="jup-active-tag">ACTIVE</span>}

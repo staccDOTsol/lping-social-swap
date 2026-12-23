@@ -18,6 +18,8 @@ export interface Env {
 }
 
 export interface LockReceipt {
+  verifiedDeposits?: boolean;
+  house?: boolean;
   sig: string;
   wallet: string;
   inMint: string;
@@ -41,6 +43,7 @@ export interface LockReceipt {
 }
 
 export interface LeaderRow {
+  house?: boolean;
   wallet: string;
   usdLocked: number;
   rakeUsd: number;
@@ -56,6 +59,8 @@ export interface RpcPoolStats {
 }
 
 export interface HubSummary {
+  available?: boolean;
+  uptake?: ReturnType<typeof import("../core/uptake.ts").classifyReceipts>;
   totalLockedUsd: number;
   totalRakeUsd: number;
   totalLocks: number;
@@ -132,6 +137,10 @@ export interface WhirlpoolSnapshot {
 }
 
 export interface QuotePayload {
+  setupReason?: string;
+  snapshotSlot: number;
+  setupRequired: boolean;
+  rakePositionsReady: { in: boolean; out: boolean };
   ok: true;
   source: "jupiter-v1";
   inputMint: string;
@@ -160,9 +169,6 @@ export interface QuotePayload {
   tier: OrcaTierConfig;
   whirlpool: string;
   poolExists: boolean;
-  snapshotSlot: number;
-  rakePositionsReady: { in: boolean; out: boolean };
-  setupRequired: boolean;
   tickCurrent: number | null;
   inRange: { tickLower: number; tickUpper: number } | null;
   outRange: { tickLower: number; tickUpper: number } | null;

@@ -120,9 +120,12 @@ test("short, stale or failed RPC snapshots never authorize setup", async t => {
 test("invalid flagship account is unavailable, never a new pool", async t => {
   const mint = Buffer.alloc(82);
   mint[45] = 1;
+  mint[44] = 9;
+  const usdc = Buffer.from(mint);
+  usdc[44] = 6;
   const malformed = account(Buffer.alloc(653));
   assert.equal(decodeWhirlpoolAccount(F.whirlpool, malformed).exists, false);
-  rpc(t, () => reply([malformed, account(mint, TOKEN_PROGRAM_ID), account(mint, TOKEN_PROGRAM_ID)]));
+  rpc(t, () => reply([malformed, account(mint, TOKEN_PROGRAM_ID), account(usdc, TOKEN_PROGRAM_ID)]));
   await assert.rejects(lockState({
     rpcUrls, tier: DEFAULT_TIER, mintA: F.mintA, mintB: F.mintB, whirlpool: F.whirlpool,
     inIsA: true, inBps: 45, outBps: 45,

@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState } from "react";
 import {
   useSwapLock,
   POPULAR_TOKENS,
-  VERIFIED_12NQ_TIERS,
   LP_ZAP_PROGRAM_ID,
   ORCA_FEE_AUTHORITY_12NQ,
   RAKE_RECIPIENT_331N,
@@ -11,6 +10,8 @@ import {
   fmtBpsPct,
   shortAddr,
 } from "../shared/useSwapLock.ts";
+import { tradeDisplay } from "../shared/tradeDisplay.ts";
+import { isHouse } from "../../core/uptake.ts";
 import "./vault.css";
 
 const QUICK_SYMBOLS = ["SOL", "USDC", "JUP", "BONK", "toroSOL"] as const;
@@ -74,6 +75,8 @@ function toNum(v: unknown): number {
 }
 
 export default function VaultApp() {
+  const swap = useSwapLock("vault");
+  const trade = tradeDisplay(swap);
   const {
     state,
     inToken,
@@ -93,16 +96,17 @@ export default function VaultApp() {
     quoteLoading,
     quoteError,
     wallet,
-    txModeLabel,
+    connecting,
+    walletAvailable,
+    slippageBps,
     connect,
     disconnect,
     walletError,
     txStatus,
     lastTxResult,
     lastError,
-    executeSwapAndLock,
     shareOnXUrl,
-  } = useSwapLock("vault");
+  } = swap;
 
   const [ratesOpen, setRatesOpen] = useState(false);
   const [outPickerOpen, setOutPickerOpen] = useState(false);
@@ -119,17 +123,12 @@ export default function VaultApp() {
   // Verified live data from state.hub + state.orca12Nq
   const hub = state.hub;
   const totalLockedUsd = toNum(hub.totalLockedUsd);
-  const configsLive = state.orca12Nq.configsLive;
-  const leaderboard = hub.leaderboard;
-  const recentLocks = hub.recentLocks;
+  const { available, uptake } = hub;
+  const leaderboard = available ? hub.leaderboard.filter(row => !row.house && !isHouse(row.wallet)) : [];
+  const recentLocks = available ? hub.recentLocks : [];
   const totalLocksCount = hub.totalLocks;
 
-  const myRow = useMemo(() => {
-    if (!wallet) return undefined;
-    return leaderboard.find((r) => r.wallet === wallet);
-  }, [leaderboard, wallet]);
-
-  const myStreak = myRow?.streakDays ?? 0;
+  const myRow = wallet && available ? hub.leaderboard.find((r) => r.wallet === wallet) : undefined;
   const myLockedUsd = toNum(myRow?.usdLocked);
 
   // Rank ladder computation from real verified USD locked
@@ -154,7 +153,12 @@ export default function VaultApp() {
     [],
   );
 
-  const presets = useMemo(() => presetsForSymbol(inToken.symbol), [inToken.symbol]);
+  const presets = useMemo(() => {
+    if (inToken.decimals === 0) return ["1", "2", "5", "10"].map(value => ({ label: value, value }));
+    const sizes = presetsForSymbol(inToken.symbol);
+    if (inToken.name !== inMint) return sizes;
+    return sizes.map(({ value }) => ({ label: value, value }));
+  }, [inToken, inMint]);
 
   const isZeroLock = inBps === 0 && outBps === 0;
   const rateLabel =
@@ -162,45 +166,18 @@ export default function VaultApp() {
       ? `${fmtBpsPct(inBps)}`
       : `${fmtBpsPct(inBps)} / ${fmtBpsPct(outBps)}`;
 
-  // Live quote derived figures
-  const inLockUsd = toNum(quote?.inLock?.usdTotal);
-  const outLockUsd = toNum(quote?.outLock?.usdTotal);
-  const totalSavedUsd = inLockUsd + outLockUsd;
-
-  const inputPriceUsd =
-    state?.prices?.[inMint] ??
-    (inToken.symbol === "USDC" || inToken.symbol === "USDT" ? 1 : undefined);
+  const inputPriceUsd = state.stale ? undefined : state.prices[inMint];
   const parsedAmountNum = Number(amountUi);
   const inputUsdEst =
     inputPriceUsd !== undefined && Number.isFinite(parsedAmountNum) && parsedAmountNum > 0
       ? parsedAmountNum * inputPriceUsd
       : undefined;
 
-  // Instant pre-quote fallback estimate for USD saved so numbers are alive immediately
-  const fallbackSavedUsd =
-    !quote && inputUsdEst !== undefined && !isZeroLock
-      ? inputUsdEst * ((inBps + outBps) / 10_000)
-      : 0;
-  const displaySavedUsd = quote ? totalSavedUsd : fallbackSavedUsd;
-
-  const netOutDisplay = quote
-    ? fmtUnits(quote.netUserOut, outToken.decimals, outToken.decimals <= 5 ? 0 : 4)
-    : quoteLoading
-      ? "—"
-      : "0.00";
-
-  const rentSolStr = useMemo(() => {
-    if (!quote?.estimatedRentLamports) return isZeroLock ? "0" : "~0.029";
-    const lamports = Number(quote.estimatedRentLamports);
-    if (!Number.isFinite(lamports) || lamports <= 0) return "0";
-    return (lamports / 1e9).toFixed(4).replace(/0+$/, "").replace(/\.$/, "");
-  }, [quote?.estimatedRentLamports, isZeroLock]);
-
   const inLockAmtLabel = quote
-    ? `${fmtUnits(quote.inLock.total, inToken.decimals, inToken.decimals <= 5 ? 0 : 5)} ${inToken.symbol}`
+    ? `${fmtUnits(trade.pending?.breakdown?.inLock?.total ?? quote.inLock.total, inToken.decimals, 6)} ${inToken.symbol}`
     : fmtBpsPct(inBps);
   const outLockAmtLabel = quote
-    ? `${fmtUnits(quote.outLock.total, outToken.decimals, outToken.decimals <= 5 ? 0 : 5)} ${outToken.symbol}`
+    ? `${fmtUnits(trade.pending?.breakdown?.outLock?.total ?? quote.outLock.total, outToken.decimals, 6)} ${outToken.symbol}`
     : fmtBpsPct(outBps);
 
   const handleSelectInToken = (mint: string) => {
@@ -224,27 +201,8 @@ export default function VaultApp() {
     setOutMint(mint);
   };
 
-  const busy = txStatus === "building" || txStatus === "signing" || txStatus === "confirming";
-
-  const ctaLabel = (() => {
-    if (txStatus === "building") return "Building Tx…";
-    if (txStatus === "signing") return "Sign in Wallet…";
-    if (txStatus === "confirming") return "Locking Forever…";
-    if (isZeroLock) return "SWAP (0% SAVE)";
-    return "SAVE & SWAP";
-  })();
-
-  const handlePrimaryClick = () => {
-    if (busy) return;
-    void executeSwapAndLock();
-  };
-
-  const shareHref = shareOnXUrl(
-    totalLockedUsd > 0
-      ? `Saving on every swap with vault.lping.fun — ${fmtUsd(totalLockedUsd)} locked forever on Orca 12Nq vaults (${fmtBpsPct(inBps)} IN / ${fmtBpsPct(outBps)} OUT, 10% 331n rake).`
-      : `Just found vault.lping.fun — every swap locks 0.45% IN + 0.45% OUT forever across ${configsLive} live 12Nq Orca vaults via Solana Tx v1 / v0.`,
-  );
-
+  const alert = lastError || walletError || quoteError || trade.setupReason;
+  const shareHref = shareOnXUrl();
   const txResultSig = lastTxResult?.signature;
 
   return (
@@ -275,20 +233,28 @@ export default function VaultApp() {
             </a>
           </nav>
 
-          <button
-            type="button"
-            className={`vault-wallet-btn${wallet ? " is-connected" : ""}`}
-            onClick={() => (wallet ? disconnect() : void connect())}
-          >
-            {wallet ? (
-              <>
-                <span className="vault-wallet-dot" />
-                {shortAddr(wallet)}
-              </>
-            ) : (
-              "Connect"
-            )}
-          </button>
+          {swap.previewWallet ? (
+            <span className="vault-read-only" title={swap.previewWallet}>Read only · {shortAddr(swap.previewWallet)}</span>
+          ) : !wallet && !walletAvailable ? (
+            <a className="vault-wallet-btn" href="https://wallet.lping.fun">Get wallet</a>
+          ) : (
+            <button
+              type="button"
+              disabled={connecting || trade.busy}
+              title={wallet ? `Disconnect ${wallet}` : "Connect wallet"}
+              className={`vault-wallet-btn${wallet ? " is-connected" : ""}`}
+              onClick={() => (wallet ? disconnect() : void connect())}
+            >
+              {wallet ? (
+                <>
+                  <span className="vault-wallet-dot" />
+                  {shortAddr(wallet)}
+                </>
+              ) : (
+                connecting ? "Connecting…" : "Connect"
+              )}
+            </button>
+          )}
         </header>
 
         {/* ─────────── Hero Metric ─────────── */}
@@ -298,31 +264,25 @@ export default function VaultApp() {
               className="vault-hero-amount"
               key={`tot-${totalLockedUsd.toFixed(2)}`}
             >
-              {fmtUsd(totalLockedUsd)}
+              {available ? "~" + fmtUsd(totalLockedUsd) : "—"}
             </span>
-
-            {totalLockedUsd > 0 ? (
-              <span className="vault-hero-locked-tag">LOCKED FOREVER</span>
-            ) : (
-              <>
-                <span className="vault-hero-locked-tag">LOCKED</span>
-                <span className="vault-hero-vaults-pill" title={`${VERIFIED_12NQ_TIERS.length} verified permissionless tiers`}>
-                  <span className="vault-hero-vaults-num">{configsLive}</span>
-                  <span>12Nq ORCA VAULTS</span>
-                </span>
-              </>
+            <span className="vault-hero-locked-tag">{available ? "RECORDED LOCKS" : "FEED UNAVAILABLE"}</span>
+            {available && uptake && (
+              <span className="vault-hero-vaults-pill">
+                {totalLocksCount} total · {uptake.houseLocks} house
+              </span>
             )}
           </div>
 
           <div className="vault-stat-pills">
-            <span className="vault-stat-pill is-streak">
-              <span aria-hidden="true">🔥</span>
-              <span>Streak</span>
-              <span className="mono">{myStreak}d</span>
-            </span>
+            {myRow && (
+              <span className="vault-stat-pill is-streak">
+                <span>Streak</span>
+                <span className="mono">{myRow.streakDays}d</span>
+              </span>
+            )}
             <span className="vault-stat-pill">
-              <span aria-hidden="true">🏦</span>
-              <span>331n Vault</span>
+              <span>Rake on locks</span>
               <span className="mono">10%</span>
             </span>
             <span className={`vault-stat-pill ${isZeroLock ? "is-rate-off" : "is-rate"}`}>
@@ -369,13 +329,14 @@ export default function VaultApp() {
                     value={amountUi}
                     onChange={(e) => {
                       const v = e.target.value.replace(/[^0-9.]/g, "");
-                      setAmountUi(v);
+                      if (/^\d*\.?\d*$/.test(v)) setAmountUi(v);
                     }}
                     placeholder="0.1"
                     aria-label={`Amount in ${inToken.symbol}`}
                   />
                   <span className="vault-amount-sub">
-                    {inputUsdEst !== undefined ? `≈ ${fmtUsd(inputUsdEst)}` : inToken.name}
+                    <a href={SOLSCAN_ADDR + inMint} title={inMint} target="_blank" rel="noreferrer">{inToken.symbol} ↗</a>
+                    {inputUsdEst !== undefined ? ` ≈ ${fmtUsd(inputUsdEst)}` : ""}
                   </span>
                 </div>
 
@@ -394,6 +355,7 @@ export default function VaultApp() {
                     className="vault-token-badge-btn"
                     onClick={() => setOutPickerOpen((v) => !v)}
                     aria-expanded={outPickerOpen}
+                    title={outMint}
                     aria-label={`Output token ${outToken.symbol}`}
                   >
                     <span
@@ -461,26 +423,26 @@ export default function VaultApp() {
               <div className="vault-output-left">
                 <span className="vault-output-eyebrow">
                   {quoteLoading && <span className="vault-live-mini-dot" />}
-                  <span>You get</span>
+                  <span>Est. receive</span>
                 </span>
                 <span
                   className="vault-output-val"
-                  key={`out-${netOutDisplay}-${outToken.symbol}`}
+                  key={`out-${trade.netOut}-${outToken.symbol}`}
                 >
-                  {netOutDisplay} {outToken.symbol}
+                  {trade.netOut} <a href={SOLSCAN_ADDR + outMint} title={outMint} target="_blank" rel="noreferrer">{outToken.symbol} ↗</a>
                 </span>
               </div>
 
               <div className="vault-output-right">
                 <span
                   className={`vault-save-pill${isZeroLock ? " is-off" : ""}`}
-                  key={`save-${quote ? displaySavedUsd.toFixed(4) : "pct"}-${inBps}-${outBps}`}
+                  key={`save-${trade.lockUsd}-${inBps}-${outBps}`}
                 >
                   {isZeroLock
                     ? "0% auto-save"
-                    : quote || inputUsdEst !== undefined
-                      ? `+ ${fmtUsd(displaySavedUsd)} locked forever`
-                      : `+ ${rateLabel} locked forever`}
+                    : trade.lockUsd !== null && !state.stale
+                      ? `LP lock ~${fmtUsd(trade.lockUsd)}`
+                      : "Permanent LP lock"}
                 </span>
                 <span className="vault-save-sub">
                   {isZeroLock
@@ -499,7 +461,7 @@ export default function VaultApp() {
                 aria-expanded={ratesOpen}
               >
                 <span className="vault-rate-toggle-left">
-                  <span>Savings rate:</span>
+                  <span>Savings rate</span>
                   <span className={`vault-rate-chip${isZeroLock ? " is-off" : ""}`}>
                     {fmtBpsPct(inBps)} / {fmtBpsPct(outBps)}
                   </span>
@@ -558,7 +520,7 @@ export default function VaultApp() {
                     />
                     <div className="vault-slider-meta">
                       <span>{inBps === 0 ? "Skipped" : inLockAmtLabel}</span>
-                      <span>{inBps === 0 ? "0% locked" : "90% you · 10% 331n"}</span>
+                      <span>{inBps === 0 ? "0% locked" : "90% you · 10% rake"}</span>
                     </div>
                   </div>
 
@@ -586,61 +548,50 @@ export default function VaultApp() {
                     />
                     <div className="vault-slider-meta">
                       <span>{outBps === 0 ? "Skipped" : outLockAmtLabel}</span>
-                      <span>{outBps === 0 ? "0% locked" : "90% you · 10% 331n"}</span>
+                      <span>{outBps === 0 ? "0% locked" : "90% you · 10% rake"}</span>
                     </div>
                   </div>
                 </div>
               )}
             </div>
 
-            {/* ONE Unmistakable Primary CTA */}
+            <div className="vault-disclosure" aria-label="Transaction disclosures">
+              <div className="vault-disclosure-row">
+                <span className="vault-disc-pill">{trade.wireLabel}</span>
+                <span>{trade.signerLabel}</span>
+                <span>Slip {slippageBps / 100}%</span>
+                {trade.minOut && <strong>Min {trade.minOut} {outToken.symbol}</strong>}
+              </div>
+              {!isZeroLock && (
+                <div className="vault-disclosure-row">
+                  <strong title={trade.pool}>Permanent LP{trade.pool ? ` ${shortAddr(trade.pool)}` : ""}</strong>
+                  <span>90% you · <a href={SOLSCAN_ADDR + trade.rakeVault} target="_blank" rel="noreferrer">10% to {shortAddr(trade.rakeVault)} ↗</a></span>
+                  <span className="vault-disc-pill is-holosol">+{trade.rpcSol} SOL Holosol RPC</span>
+                </div>
+              )}
+              <div className="vault-disclosure-row">
+                <span>LP rent ~{trade.rentSol} SOL</span>
+                <span>{trade.feeSol == null ? "Fee at simulation" : `Fee ${trade.feeSol} SOL`}</span>
+              </div>
+            </div>
+
+            {alert && (
+              <div className="vault-status-box is-error" role="alert">{alert}</div>
+            )}
+
             <button
               type="button"
               className={`vault-cta-btn${isZeroLock ? " is-zero" : ""}`}
-              onClick={handlePrimaryClick}
-              disabled={busy}
+              onClick={trade.onCta}
+              disabled={trade.disabled}
             >
-              {ctaLabel}
+              {trade.cta}
             </button>
-
-            {/* Tight Truthful Disclosure */}
-            <div className="vault-disclosure">
-              {isZeroLock ? (
-                <div className="vault-disclosure-row">
-                  <span>0% lock · 0 lock rent · Standard swap</span>
-                  <span className="vault-disc-pill">{txModeLabel}</span>
-                </div>
-              ) : (
-                <>
-                  <div className="vault-disclosure-row">
-                    <span>90% you · 10% 331n forever · Rent {rentSolStr}{"\u00a0"}SOL</span>
-                  </div>
-                  <div className="vault-disclosure-row">
-                    <span className="vault-disc-pill is-holosol" title="Holosol x402 ridealong (~60 RPC credits pooled)">
-                      +0.0001{"\u00a0"}SOL RPC{"\u00a0"}pool
-                    </span>
-                    <span className="vault-disc-pill">{txModeLabel}</span>
-                  </div>
-                </>
-              )}
-            </div>
-
-            {/* Live Errors / Status Feedback */}
-            {(quoteError || walletError || lastError) && (
-              <div className="vault-status-box is-error" role="alert">
-                <span>{lastError || walletError || quoteError}</span>
-              </div>
-            )}
 
             {txStatus === "confirmed" && txResultSig && (
               <div className="vault-status-box is-ok" role="status">
                 <div className="vault-status-row">
-                  <span>
-                    Locked forever!
-                    {lastTxResult?.holosolClaim?.ok && lastTxResult.holosolClaim.pooled
-                      ? " · RPC pool +60 cr"
-                      : ""}
-                  </span>
+                  <span>Last swap confirmed{lastTxResult?.receiptRecorded === false ? " · Feed update failed" : ""}</span>
                   <a
                     className="vault-status-link"
                     href={lastTxResult?.explorerUrl || `${SOLSCAN_TX}${txResultSig}`}
@@ -653,41 +604,19 @@ export default function VaultApp() {
               </div>
             )}
 
-            {txStatus === "previewed" && lastTxResult && (() => {
-              const isV0 =
-                lastTxResult.format === "v0" ||
-                lastTxResult.txVersion === 0;
-              const previewLabel = isV0 ? "Tx v0 (ALT)" : "Tx v1 (0x81)";
-              const previewBytes = isV0
-                ? (lastTxResult.v0BytesLength ?? lastTxResult.txBytesLength)
-                : (lastTxResult.v1BytesLength ?? lastTxResult.txBytesLength);
-              const previewMax = isV0 ? 1232 : 4096;
-              return (
-                <div className="vault-status-box is-preview" role="status">
-                  <div className="vault-status-row">
-                    <span>
-                      {previewLabel} ·{" "}
-                      <span className="mono">{previewBytes} / {previewMax} B</span>
-                    </span>
-                    <span className="mono">
-                      {lastTxResult.accountCount} accts
-                      {lastTxResult.simulation?.attempted
-                        ? lastTxResult.simulation.ok
-                          ? ` · Sim OK${
-                              lastTxResult.simulation.unitsConsumed
-                                ? ` (${Math.round(lastTxResult.simulation.unitsConsumed / 1000)}k CU)`
-                                : ""
-                            }`
-                          : " · Sim err"
-                        : ""}
-                    </span>
-                  </div>
-                  {lastTxResult.walletSupportNote && (
-                    <span>{lastTxResult.walletSupportNote}</span>
-                  )}
+            {txStatus === "previewed" && trade.pending && (
+              <div className={`vault-status-box ${trade.pending.simulation?.ok ? "is-preview" : "is-error"}`} role="status">
+                <div className="vault-status-row">
+                  <span>{trade.pending.simulation?.ok ? "Simulation passed" : "Preview failed"}</span>
+                  <span className="mono">{trade.wireBytes} / {trade.wireMaxBytes} B · {trade.pending.accountCount} accounts</span>
                 </div>
-              );
-            })()}
+                {trade.pending.simulation?.err && <span>{trade.pending.simulation.err}</span>}
+                {trade.pending.simulation?.unitsConsumed != null && (
+                  <span>{trade.pending.simulation.unitsConsumed.toLocaleString("en-US")} CU</span>
+                )}
+                {trade.pending.walletSupportNote && <span>{trade.pending.walletSupportNote}</span>}
+              </div>
+            )}
           </section>
 
           {/* Right / Below: SocialFi Game Board */}
@@ -697,7 +626,7 @@ export default function VaultApp() {
               <div className="vault-card-head">
                 <h2 className="vault-card-title">Rank Ladder</h2>
                 <span className="vault-card-badge">
-                  {rankInfo.currentIdx >= 0
+                  {swap.previewWallet ? "Read only" : !wallet ? "Connect for rank" : !available ? "Rank unavailable" : !myRow ? "Unranked" : rankInfo.currentIdx >= 0
                     ? `${RANK_LADDER[rankInfo.currentIdx].name} · ${fmtUsd(myLockedUsd)}`
                     : rankInfo.nextRank
                       ? `${fmtUsd(myLockedUsd)} → ${rankInfo.nextRank.name}`
@@ -726,7 +655,7 @@ export default function VaultApp() {
               <div className="vault-progress-track" aria-hidden="true">
                 <div
                   className="vault-progress-fill"
-                  style={{ width: `${Math.max(4, rankInfo.progressPct)}%` }}
+                  style={{ width: `${rankInfo.progressPct}%` }}
                 />
               </div>
             </section>
@@ -741,8 +670,8 @@ export default function VaultApp() {
                   className={`vault-tab-btn${boardTab === "savers" ? " is-active" : ""}`}
                   onClick={() => setBoardTab("savers")}
                 >
-                  <span>Top Savers</span>
-                  <span className="vault-tab-count">{leaderboard.length}</span>
+                  <span>Top wallets</span>
+                  <span className="vault-tab-count">{available && uptake ? uptake.otherWallets : "—"}</span>
                 </button>
                 <button
                   type="button"
@@ -751,8 +680,8 @@ export default function VaultApp() {
                   className={`vault-tab-btn${boardTab === "locks" ? " is-active" : ""}`}
                   onClick={() => setBoardTab("locks")}
                 >
-                  <span>Live Locks</span>
-                  <span className="vault-tab-count">{totalLocksCount}</span>
+                  <span>All locks</span>
+                  <span className="vault-tab-count">{available ? totalLocksCount : "—"}</span>
                 </button>
               </div>
 
@@ -762,8 +691,8 @@ export default function VaultApp() {
                     <span className="vault-empty-crown" aria-hidden="true">
                       👑
                     </span>
-                    <span className="vault-empty-title">Lock first to claim #1 crown</span>
-                    <span className="vault-empty-sub">0 verified savers · real on-chain only</span>
+                    <span className="vault-empty-title">{available ? "No other wallets ranked" : "Leaderboard unavailable"}</span>
+                    <span className="vault-empty-sub">House addresses excluded</span>
                   </div>
                 ) : (
                   <div className="vault-list">
@@ -800,7 +729,7 @@ export default function VaultApp() {
                             </div>
                           </div>
                           <span className="vault-row-val">
-                            {fmtUsd(toNum(row.usdLocked))}
+                            ~{fmtUsd(toNum(row.usdLocked))}
                           </span>
                         </div>
                       );
@@ -812,8 +741,7 @@ export default function VaultApp() {
                   <span className="vault-empty-crown" aria-hidden="true">
                     👑
                   </span>
-                  <span className="vault-empty-title">Lock first to claim #1 crown</span>
-                  <span className="vault-empty-sub">0 confirmed locks yet · live feed ready</span>
+                  <span className="vault-empty-title">{available ? "No recorded locks" : "Lock feed unavailable"}</span>
                 </div>
               ) : (
                 <div className="vault-list">
@@ -823,7 +751,7 @@ export default function VaultApp() {
                         <span className="vault-rank-num">🔒</span>
                         <div className="vault-row-meta">
                           <span className="vault-row-addr">
-                            {shortAddr(lock.wallet)} · {lock.inSymbol}→{lock.outSymbol}
+                            {shortAddr(lock.wallet)}{(lock.house || isHouse(lock.wallet)) && " · House"} · {lock.inSymbol}→{lock.outSymbol}
                           </span>
                           <span className="vault-row-sub">
                             {fmtBpsPct(lock.inBps)}/{fmtBpsPct(lock.outBps)} ·{" "}
@@ -837,7 +765,7 @@ export default function VaultApp() {
                         target="_blank"
                         rel="noreferrer"
                       >
-                        +{fmtUsd(toNum(lock.usdLocked))} ↗
+                        {!lock.verifiedDeposits && "~"}{fmtUsd(toNum(lock.usdLocked))} ↗
                       </a>
                     </div>
                   ))}
@@ -905,7 +833,7 @@ export default function VaultApp() {
                 target="_blank"
                 rel="noreferrer"
               >
-                331n Rake ↗
+                331n fees ↗
               </a>
               <a
                 className="vault-proof-pill"

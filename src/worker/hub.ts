@@ -1,3 +1,4 @@
+import { classifyReceipts, isHouse } from "../core/uptake.ts";
 import { DurableObject } from "cloudflare:workers";
 import type { Env, HubSummary, LockReceipt, LeaderRow, RpcPoolStats } from "./types.ts";
 
@@ -16,6 +17,7 @@ interface HolosolSessionRecord {
 }
 
 interface WalletStats {
+  house?: boolean;
   wallet: string;
   usdLocked: number;
   rakeUsd: number;
@@ -145,6 +147,7 @@ export class SavingsHub extends DurableObject<Env> {
         };
         byWallet.set(r.wallet, w);
       }
+      w.house ||= r.house || isHouse(r.wallet);
       w.usdLocked += locked;
       w.rakeUsd += rake;
       w.lockCount += 1;
@@ -155,6 +158,7 @@ export class SavingsHub extends DurableObject<Env> {
     const leaderboard: LeaderRow[] = [...byWallet.values()]
       .map((w) => ({
         wallet: w.wallet,
+        house: w.house,
         usdLocked: roundUsd(w.usdLocked),
         rakeUsd: roundUsd(w.rakeUsd),
         lockCount: w.lockCount,
@@ -169,6 +173,8 @@ export class SavingsHub extends DurableObject<Env> {
       .slice(0, 50);
 
     return {
+      available: true,
+      uptake: classifyReceipts(receipts),
       totalLockedUsd: roundUsd(totalLockedUsd),
       totalRakeUsd: roundUsd(totalRakeUsd),
       totalLocks: receipts.length,
@@ -297,7 +303,7 @@ export class SavingsHub extends DurableObject<Env> {
 
       const key = `${RECEIPT_PREFIX}${receipt.sig}`;
       const existing = await this.ctx.storage.get<LockReceipt>(key);
-      const needsRepair = Boolean(existing && (!existing.inMint || !existing.outMint || !existing.inSymbol || !existing.outSymbol));
+      const needsRepair = Boolean(existing && ((receipt.verifiedDeposits && !existing.verifiedDeposits) || !existing.inMint || !existing.outMint || !existing.inSymbol || !existing.outSymbol));
       if (existing && !needsRepair) {
         const receipts = await this.loadReceipts();
         return json({
@@ -332,6 +338,8 @@ export class SavingsHub extends DurableObject<Env> {
         slot: receipt.slot,
         ts: receipt.ts,
         variant: receipt.variant,
+        verifiedDeposits: receipt.verifiedDeposits === true,
+        house: receipt.house === true,
       };
 
       await this.ctx.storage.put(key, normalized);

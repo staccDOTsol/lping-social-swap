@@ -13,7 +13,8 @@ function fmtUsdCompact(n: number): string {
   if (!Number.isFinite(n) || n <= 0) return "$0.00";
   if (n >= 1_000_000) return `$${(n / 1_000_000).toFixed(2)}M`;
   if (n >= 1_000) return `$${(n / 1_000).toFixed(2)}K`;
-  return `$${n.toFixed(2)}`;
+  if (n < 0.0001) return "<$0.0001";
+  return `$${n.toFixed(n < 0.01 ? 4 : 2)}`;
 }
 
 export function renderFaviconSvg(variant: Variant): string {
@@ -36,9 +37,9 @@ export function renderOgSvg(params: {
   programShort: string;
 }): string {
   const { variant, hub, configsLive, configsIndexed, poolsIndexed, activePools, programShort } = params;
-  const lockedLabel = fmtUsdCompact(hub.totalLockedUsd);
-  const locksCount = String(hub.totalLocks);
-  const saversCount = String(hub.uniqueSavers);
+  const lockedLabel = hub.available ? "~" + fmtUsdCompact(hub.totalLockedUsd) : "—";
+  const locksCount = hub.available ? String(hub.totalLocks) : "—";
+  const houseCount = hub.available && hub.uptake ? String(hub.uptake.houseLocks) : "—";
   const cfgLabel = `${configsLive}/${configsIndexed}`;
   const poolsLabel = `${poolsIndexed.toLocaleString("en-US")}`;
 
@@ -54,21 +55,21 @@ export function renderOgSvg(params: {
   <text x="92" y="218" font-family="Plus Jakarta Sans, Inter, sans-serif" font-size="68" font-weight="800" fill="#0e1412" letter-spacing="-2">Save while you swap.</text>
   <text x="92" y="280" font-family="IBM Plex Mono, monospace" font-size="30" font-weight="700" fill="#00a846">0.45% IN + 0.45% OUT LOCKED FOREVER</text>
   <rect x="92" y="340" width="320" height="140" rx="20" fill="#f5f6f0" stroke="#e4e7dc" stroke-width="2"/>
-  <text x="120" y="388" font-family="IBM Plex Mono, monospace" font-size="15" font-weight="600" fill="#526059">VERIFIED LOCKED</text>
+  <text x="120" y="388" font-family="IBM Plex Mono, monospace" font-size="15" font-weight="600" fill="#526059">RECORDED VALUE</text>
   <text x="120" y="446" font-family="IBM Plex Mono, monospace" font-size="48" font-weight="700" fill="#0e1412">${esc(lockedLabel)}</text>
   <rect x="436" y="340" width="320" height="140" rx="20" fill="#f5f6f0" stroke="#e4e7dc" stroke-width="2"/>
   <text x="464" y="388" font-family="IBM Plex Mono, monospace" font-size="15" font-weight="600" fill="#526059">12Nq ORCA VAULTS</text>
   <text x="464" y="446" font-family="IBM Plex Mono, monospace" font-size="48" font-weight="700" fill="#0e1412">${esc(cfgLabel)}</text>
   <rect x="780" y="340" width="328" height="140" rx="20" fill="#0e1412"/>
-  <text x="808" y="388" font-family="IBM Plex Mono, monospace" font-size="15" font-weight="600" fill="#a0b0a8">LOCKS · SAVERS</text>
-  <text x="808" y="446" font-family="IBM Plex Mono, monospace" font-size="44" font-weight="700" fill="#00e676">${esc(locksCount)} · ${esc(saversCount)}</text>
-  <text x="92" y="538" font-family="IBM Plex Mono, monospace" font-size="16" fill="#526059">IN/OUT + toroSOL · 10% 331n forever · ${esc(poolsLabel)} pools (${esc(String(activePools))} active) · prog ${esc(programShort)} · tx v1 (0x81)</text>
+  <text x="808" y="388" font-family="IBM Plex Mono, monospace" font-size="15" font-weight="600" fill="#a0b0a8">LOCKS · HOUSE LOCKS</text>
+  <text x="808" y="446" font-family="IBM Plex Mono, monospace" font-size="44" font-weight="700" fill="#00e676">${esc(locksCount)} · ${esc(houseCount)}</text>
+  <text x="92" y="538" font-family="IBM Plex Mono, monospace" font-size="16" fill="#526059">IN/OUT · 10% rake forever · ${esc(poolsLabel)} pools as of Dec 20 (${esc(String(activePools))} active) · prog ${esc(programShort)} · tx v1 (0x81)</text>
   <rect x="752" y="92" width="110" height="40" rx="20" fill="#e8faee" stroke="#00c853" stroke-width="1.5"/>
   <text x="807" y="118" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="14" font-weight="700" fill="#00a846">IN/OUT</text>
   <rect x="874" y="92" width="116" height="40" rx="20" fill="#fff4eb" stroke="#ff6b35" stroke-width="1.5"/>
   <text x="932" y="118" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="14" font-weight="700" fill="#c94a1c">toroSOL</text>
   <rect x="1002" y="92" width="106" height="40" rx="20" fill="#0e1412"/>
-  <text x="1055" y="118" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="14" font-weight="700" fill="#00e676">10% 331n</text>
+  <text x="1055" y="118" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="14" font-weight="700" fill="#00e676">10% rake</text>
 </svg>`;
   }
 
@@ -84,15 +85,15 @@ export function renderOgSvg(params: {
   <rect x="582" y="42" width="120" height="38" fill="#231610" stroke="#ff6b35" stroke-width="1.5"/>
   <text x="642" y="67" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="13" font-weight="700" fill="#ff8f66">toroSOL</text>
   <rect x="714" y="42" width="126" height="38" fill="#22101a" stroke="#ff3d8a" stroke-width="1.5"/>
-  <text x="777" y="67" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="13" font-weight="700" fill="#ff3d8a">10% 331n</text>
+  <text x="777" y="67" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="13" font-weight="700" fill="#ff3d8a">10% rake</text>
   <text x="860" y="68" font-family="IBM Plex Mono, monospace" font-size="16" font-weight="600" fill="#79f6ff">TX V1 · 0x81 · 4096 B</text>
   <text x="64" y="196" font-family="Syne, Inter, sans-serif" font-size="76" font-weight="800" fill="#ffffff" letter-spacing="-2">SWAP &amp; LOCK</text>
-  <text x="64" y="254" font-family="IBM Plex Mono, monospace" font-size="28" font-weight="700" fill="#d6ff3f">0.45% IN  //  0.45% OUT  //  10% RAKE → 331n</text>
+  <text x="64" y="254" font-family="IBM Plex Mono, monospace" font-size="28" font-weight="700" fill="#d6ff3f">0.45% IN  //  0.45% OUT  //  10% RAKE → VAULT</text>
   <rect x="64" y="316" width="260" height="168" fill="#07080c" stroke="#1c222c" stroke-width="2"/>
   <rect x="64" y="316" width="260" height="4" fill="#d6ff3f"/>
   <text x="88" y="366" font-family="IBM Plex Mono, monospace" font-size="14" fill="#7c8798">12Nq CONFIGS</text>
   <text x="88" y="428" font-family="IBM Plex Mono, monospace" font-size="44" font-weight="700" fill="#ffffff">${esc(cfgLabel)}</text>
-  <text x="88" y="460" font-family="IBM Plex Mono, monospace" font-size="13" fill="#d6ff3f">LIVE / INDEXED</text>
+  <text x="88" y="460" font-family="IBM Plex Mono, monospace" font-size="13" fill="#d6ff3f">SNAPSHOT · DEC 20</text>
   <rect x="340" y="316" width="260" height="168" fill="#07080c" stroke="#1c222c" stroke-width="2"/>
   <rect x="340" y="316" width="260" height="4" fill="#79f6ff"/>
   <text x="364" y="366" font-family="IBM Plex Mono, monospace" font-size="14" fill="#7c8798">POOLS INDEXED</text>
@@ -100,13 +101,13 @@ export function renderOgSvg(params: {
   <text x="364" y="460" font-family="IBM Plex Mono, monospace" font-size="13" fill="#9fb0c4">${esc(String(activePools))} ACTIVE</text>
   <rect x="616" y="316" width="260" height="168" fill="#07080c" stroke="#1c222c" stroke-width="2"/>
   <rect x="616" y="316" width="260" height="4" fill="#ff3d8a"/>
-  <text x="640" y="366" font-family="IBM Plex Mono, monospace" font-size="14" fill="#7c8798">VERIFIED LOCKED</text>
+  <text x="640" y="366" font-family="IBM Plex Mono, monospace" font-size="14" fill="#7c8798">RECORDED VALUE</text>
   <text x="640" y="428" font-family="IBM Plex Mono, monospace" font-size="44" font-weight="700" fill="#ffffff">${esc(lockedLabel)}</text>
   <text x="640" y="460" font-family="IBM Plex Mono, monospace" font-size="13" fill="#ff3d8a">${esc(locksCount)} CONFIRMED</text>
   <rect x="892" y="316" width="244" height="168" fill="#07080c" stroke="#1c222c" stroke-width="2"/>
   <rect x="892" y="316" width="244" height="4" fill="#ffb84d"/>
-  <text x="916" y="366" font-family="IBM Plex Mono, monospace" font-size="14" fill="#7c8798">SAVERS</text>
-  <text x="916" y="428" font-family="IBM Plex Mono, monospace" font-size="44" font-weight="700" fill="#ffb84d">${esc(saversCount)}</text>
+  <text x="916" y="366" font-family="IBM Plex Mono, monospace" font-size="14" fill="#7c8798">HOUSE LOCKS</text>
+  <text x="916" y="428" font-family="IBM Plex Mono, monospace" font-size="44" font-weight="700" fill="#ffb84d">${esc(houseCount)}</text>
   <text x="916" y="460" font-family="IBM Plex Mono, monospace" font-size="13" fill="#9fb0c4">WALLETS</text>
   <text x="64" y="550" font-family="IBM Plex Mono, monospace" font-size="16" fill="#7c8798">PROG ${esc(programShort)}  |  AUTH 12Nqk2jy…WNm2  |  RAKE 331nEBz4…6Mth  |  arena.lping.fun</text>
 </svg>`;
@@ -131,18 +132,18 @@ export function renderOgSvg(params: {
   <rect x="870" y="96" width="116" height="40" rx="20" fill="#281a14" stroke="#ff6b35" stroke-width="1.5"/>
   <text x="928" y="122" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="14" font-weight="700" fill="#ff8f66">toroSOL</text>
   <rect x="998" y="96" width="110" height="40" rx="20" fill="#112430" stroke="#22d3ee" stroke-width="1.5"/>
-  <text x="1053" y="122" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="14" font-weight="700" fill="#22d3ee">10% 331n</text>
+  <text x="1053" y="122" text-anchor="middle" font-family="IBM Plex Mono, monospace" font-size="14" font-weight="700" fill="#22d3ee">10% rake</text>
   <text x="92" y="226" font-family="Inter, sans-serif" font-size="68" font-weight="800" fill="#eef4fa" letter-spacing="-2">Swap &amp; Lock Forever.</text>
   <text x="92" y="286" font-family="IBM Plex Mono, monospace" font-size="28" font-weight="600" fill="#c7f284">0.45% IN  +  0.45% OUT  ·  Orca 12Nq Tiers</text>
   <rect x="92" y="346" width="320" height="132" rx="18" fill="#0b1118" stroke="#223042" stroke-width="2"/>
-  <text x="120" y="392" font-family="IBM Plex Mono, monospace" font-size="14" fill="#8ea0b5">VERIFIED LOCKED</text>
+  <text x="120" y="392" font-family="IBM Plex Mono, monospace" font-size="14" fill="#8ea0b5">RECORDED VALUE</text>
   <text x="120" y="446" font-family="IBM Plex Mono, monospace" font-size="44" font-weight="700" fill="#c7f284">${esc(lockedLabel)}</text>
   <rect x="436" y="346" width="320" height="132" rx="18" fill="#0b1118" stroke="#223042" stroke-width="2"/>
-  <text x="464" y="392" font-family="IBM Plex Mono, monospace" font-size="14" fill="#8ea0b5">LIVE 12Nq CONFIGS</text>
+  <text x="464" y="392" font-family="IBM Plex Mono, monospace" font-size="14" fill="#8ea0b5">12Nq · 2026-12-20</text>
   <text x="464" y="446" font-family="IBM Plex Mono, monospace" font-size="44" font-weight="700" fill="#22d3ee">${esc(cfgLabel)}</text>
   <rect x="780" y="346" width="328" height="132" rx="18" fill="#0b1118" stroke="#223042" stroke-width="2"/>
-  <text x="808" y="392" font-family="IBM Plex Mono, monospace" font-size="14" fill="#8ea0b5">CONFIRMED LOCKS</text>
+  <text x="808" y="392" font-family="IBM Plex Mono, monospace" font-size="14" fill="#8ea0b5">RECORDED LOCKS</text>
   <text x="808" y="446" font-family="IBM Plex Mono, monospace" font-size="44" font-weight="700" fill="#eef4fa">${esc(locksCount)}</text>
-  <text x="92" y="534" font-family="IBM Plex Mono, monospace" font-size="17" fill="#8ea0b5">10% savings rake → 331n (locked forever) · ${esc(poolsLabel)} pools · lp-zap ${esc(programShort)} · TransactionV1 (0x81)</text>
+  <text x="92" y="534" font-family="IBM Plex Mono, monospace" font-size="17" fill="#8ea0b5">10% savings rake → vault (locked forever) · ${esc(poolsLabel)} pools · lp-zap ${esc(programShort)} · TransactionV1 (0x81)</text>
 </svg>`;
 }
