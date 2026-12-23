@@ -32,9 +32,9 @@ function relTime(ts?: number): string {
 function txPhaseLabel(status: TxStatus): string | null {
   switch (status) {
     case "building":
-      return "BUILDING TX v1…";
+      return "CHECKING SWAP…";
     case "signing":
-      return "SIGN & LOCK…";
+      return "WALLET APPROVAL…";
     case "confirming":
       return "CONFIRMING…";
     default:
@@ -67,6 +67,7 @@ export default function JupApp() {
     quoteError,
     refreshQuote,
     wallet,
+    preview,
     txModeLabel,
     connect,
     disconnect,
@@ -87,10 +88,10 @@ export default function JupApp() {
   const searchRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    if (lastTxResult || lastError || walletError) {
+    if (lastTxResult || lastError || walletError || quoteError) {
       setDismissedReceipt(false);
     }
-  }, [lastTxResult, lastError, walletError]);
+  }, [lastTxResult, lastError, walletError, quoteError]);
 
   useEffect(() => {
     if (!modalSide) return;
@@ -125,36 +126,41 @@ export default function JupApp() {
   const whirlpoolProgram = state.constants.whirlpoolProgram;
   const shareUrl = useMemo(() => shareOnXUrl(), [shareOnXUrl]);
 
-  const outDisplay = quote
-    ? fmtUnits(quote.netUserOut, outToken.decimals, outToken.decimals <= 6 ? 4 : 5)
-    : "0";
+  const pending = lastTxResult?.signature ? null : lastTxResult;
+  const netOut = pending?.breakdown?.netUserOut ?? quote?.netUserOut;
+  const minOut = pending?.breakdown?.minOut;
+  const outDisplay = typeof netOut === "string"
+    ? fmtUnits(netOut, outToken.decimals, outToken.decimals <= 6 ? 4 : 5)
+    : "—";
 
   const outUsd = useMemo(() => {
-    if (!quote || !outPrice) return 0;
-    const units = Number(quote.netUserOut) / 10 ** outToken.decimals;
+    if (!netOut || !outPrice) return 0;
+    const units = Number(netOut) / 10 ** outToken.decimals;
     return Number.isFinite(units) ? units * outPrice : 0;
-  }, [quote, outPrice, outToken.decimals]);
+  }, [netOut, outPrice, outToken.decimals]);
 
-  const inLockUsd = quote?.inLock?.usdTotal ?? (inUsd * inBps) / 10_000;
-  const outLockUsd = quote?.outLock?.usdTotal ?? (outUsd * outBps) / 10_000;
+  const inLock = pending?.breakdown?.inLock ?? quote?.inLock;
+  const outLock = pending?.breakdown?.outLock ?? quote?.outLock;
+  const inLockUsd = inLock?.usdTotal ?? (inUsd * inBps) / 10_000;
+  const outLockUsd = outLock?.usdTotal ?? (outUsd * outBps) / 10_000;
   const totalLockUsdPreview = inLockUsd + outLockUsd;
 
   const bothZero = inBps === 0 && outBps === 0;
-  const estimatedBytes = quote?.estimatedTxBytes ?? null;
-  const exceedsV1 = estimatedBytes !== null && estimatedBytes > 4096;
-  const rentSol = quote
-    ? (Number(quote.estimatedRentLamports) / 1e9).toFixed(4)
-    : bothZero
-      ? "0.0000"
-      : "—";
+  const v0 = pending ? pending.format === "v0" : txModeLabel.startsWith("v0");
+  const size = pending ? `${pending.txBytesLength} B` : !v0 && quote ? `~${quote.estimatedTxBytes} B` : null;
+  const rent = pending?.disclosure?.estimatedRentLamports ?? quote?.estimatedRentLamports;
+  const rentSol = rent != null ? fmtUnits(String(rent), 9, 9) : bothZero ? "0" : "—";
+  const signers = pending?.disclosure?.signerCount;
+  const pool = pending?.whirlpool ?? quote?.whirlpool;
 
   const routeChip = useMemo(() => {
-    if (quote?.routeLabels?.length) {
-      const top = quote.routeLabels.slice(0, 2).join(" · ");
+    const labels = pending?.routeLabels ?? quote?.routeLabels;
+    if (labels?.length) {
+      const top = labels.slice(0, 2).join(" · ");
       return `${top} · 12Nq`;
     }
     return "Jup v1 · Orca 12Nq";
-  }, [quote]);
+  }, [pending, quote]);
 
   const filteredTokens = useMemo(() => {
     const q = tokenQuery.trim().toLowerCase();
@@ -170,12 +176,18 @@ export default function JupApp() {
   const busyLabel = txPhaseLabel(txStatus);
   const isBusy = busyLabel !== null;
 
+  const setup = !pending && !bothZero && quote?.setupRequired;
+  const missing = [
+    quote?.rakePositionsReady?.in === false && inToken.symbol,
+    quote?.rakePositionsReady?.out === false && outToken.symbol,
+  ].filter(Boolean).join(" + ");
   const ctaLabel = useMemo(() => {
     if (busyLabel) return busyLabel;
+    if (setup) return "CHECK LP SETUP";
+    if (!wallet || txModeLabel === "Preview") return bothZero ? "PREVIEW SWAP" : "PREVIEW SWAP & LOCK";
     if (bothZero) return "SWAP (0% LOCK)";
-    if (wallet) return "SIGN & LOCK";
-    return "SWAP & LOCK";
-  }, [busyLabel, bothZero, wallet]);
+    return "SIGN & LOCK";
+  }, [busyLabel, bothZero, wallet, txModeLabel, setup]);
 
   const onCtaClick = async () => {
     if (isBusy) return;
@@ -212,7 +224,7 @@ export default function JupApp() {
     return `linear-gradient(90deg, #c7f284 0%, #22d3ee ${pct}%, #223042 ${pct}%, #223042 100%)`;
   };
 
-  const activeError = lastError || walletError;
+  const activeError = preview?.error || lastError || walletError;
   const sim = lastTxResult?.simulation;
 
   return (
@@ -252,12 +264,16 @@ export default function JupApp() {
           </nav>
 
           <div className="jup-nav-right">
-            <span className="jup-live-pill" title="Orca 12Nq live configs">
+            {!preview && <span className="jup-live-pill" title="Orca 12Nq live configs">
               <span className="jup-live-dot" />
               <span>Live</span>
               <span className="jup-live-count">· {configsLive}</span>
-            </span>
-            {wallet ? (
+            </span>}
+            {preview ? (
+              <span className="jup-live-pill" title={preview.wallet ?? ""}>
+                Read only {preview.wallet && shortAddr(preview.wallet)}
+              </span>
+            ) : wallet ? (
               <button
                 type="button"
                 className="jup-connect-btn is-connected"
@@ -407,8 +423,8 @@ export default function JupApp() {
               <div className="jup-leg-foot">
                 <span>{inUsd > 0 ? fmtUsd(inUsd) : "—"}</span>
                 <span className={`jup-delta-pill ${inBps === 0 ? "is-off" : ""}`}>
-                  {inBps > 0 && quote
-                    ? `LOCK −${fmtUnits(quote.inLock.total, inToken.decimals, 4)} ${inToken.symbol}`
+                  {inBps > 0 && inLock
+                    ? `LOCK −${fmtUnits(inLock.total, inToken.decimals, 4)} ${inToken.symbol}`
                     : inBps > 0
                       ? `IN LOCK ${fmtBpsPct(inBps)}`
                       : "LOCK OFF"}
@@ -470,13 +486,13 @@ export default function JupApp() {
               <div className="jup-leg-foot">
                 <span>
                   {outUsd > 0 ? fmtUsd(outUsd) : "—"}
-                  {quote?.priceImpactPct !== undefined && Number(quote.priceImpactPct) > 0.05
+                  {!pending && quote?.priceImpactPct !== undefined && Number(quote.priceImpactPct) > 0.05
                     ? ` · ${Number(quote.priceImpactPct).toFixed(2)}% imp`
                     : ""}
                 </span>
                 <span className={`jup-delta-pill ${outBps === 0 ? "is-off" : ""}`}>
-                  {outBps > 0 && quote
-                    ? `LOCK −${fmtUnits(quote.outLock.total, outToken.decimals, 4)} ${outToken.symbol}`
+                  {outBps > 0 && outLock
+                    ? `LOCK −${fmtUnits(outLock.total, outToken.decimals, 4)} ${outToken.symbol}`
                     : outBps > 0
                       ? `OUT LOCK ${fmtBpsPct(outBps)}`
                       : "LOCK OFF"}
@@ -496,7 +512,7 @@ export default function JupApp() {
                 <span>Lock Forever · Orca 12Nq</span>
               </span>
               <span className={`jup-lock-total-pill ${bothZero ? "is-off" : ""}`}>
-                {bothZero ? "LOCK OFF" : `+${fmtUsd(totalLockUsdPreview)} locked`}
+                {bothZero ? "LOCK OFF" : totalLockUsdPreview > 0 ? `~${fmtUsd(totalLockUsdPreview)} to lock` : "LP lock"}
               </span>
             </div>
 
@@ -530,9 +546,9 @@ export default function JupApp() {
                 <span className={`jup-split-badge ${inBps === 0 ? "is-off" : ""}`}>
                   {inBps === 0
                     ? "0 bps · skipped"
-                    : quote
-                      ? `90% you (${fmtUnits(quote.inLock.userSave, inToken.decimals, 4)}) · 10% 331n (${fmtUnits(quote.inLock.rake331n, inToken.decimals, 5)})`
-                      : "90% you · 10% 331n"}
+                    : inLock
+                      ? `90% you (${fmtUnits(inLock.userSave, inToken.decimals, 4)}) · 10% vault (${fmtUnits(inLock.rake331n, inToken.decimals, 5)})`
+                      : "90% you · 10% vault"}
                 </span>
                 <span>{inBps} / 255 bps</span>
               </div>
@@ -568,9 +584,9 @@ export default function JupApp() {
                 <span className={`jup-split-badge ${outBps === 0 ? "is-off" : ""}`}>
                   {outBps === 0
                     ? "0 bps · skipped"
-                    : quote
-                      ? `90% you (${fmtUnits(quote.outLock.userSave, outToken.decimals, 4)}) · 10% 331n (${fmtUnits(quote.outLock.rake331n, outToken.decimals, 5)})`
-                      : "90% you · 10% 331n"}
+                    : outLock
+                      ? `90% you (${fmtUnits(outLock.userSave, outToken.decimals, 4)}) · 10% vault (${fmtUnits(outLock.rake331n, outToken.decimals, 5)})`
+                      : "90% you · 10% vault"}
                 </span>
                 <span>{outBps} / 255 bps</span>
               </div>
@@ -579,10 +595,20 @@ export default function JupApp() {
 
           {/* ── Compact Truthful Pre-Approval Row ── */}
           <div className="jup-disclosure-row" aria-label="Transaction disclosures">
-            <span className={`jup-disc-item ${exceedsV1 ? "is-err" : ""}`}>
-              {txModeLabel} · {estimatedBytes !== null ? `~${estimatedBytes} B` : "—"} / {lastTxResult?.format === "v0" ? "1232" : "4096"} B
+            <span className="jup-disc-item">
+              {pending?.isPreviewOnly ? "Preview · v1" : txModeLabel}{size ? ` · ${size}` : ""} / {v0 ? "1232" : "4096"} B
             </span>
-            <span className="jup-disc-sep">|</span>
+            {typeof signers === "number" && (
+              <span className="jup-disc-item">
+                {preview ? "Preview wallet" : wallet ? "Wallet" : "Sample wallet"}{signers > 1 ? ` + ${signers - 1} mint${signers === 2 ? "" : "s"}` : " only"}
+              </span>
+            )}
+            {pending?.simulation?.fee != null && (
+              <span className="jup-disc-item">Fee {fmtUnits(String(pending.simulation.fee), 9, 9)} SOL</span>
+            )}
+            {typeof minOut === "string" && (
+              <span className="jup-disc-item">Min {fmtUnits(minOut, outToken.decimals, outToken.decimals)} {outToken.symbol}</span>
+            )}
             <span className="jup-disc-item">Rent ~{rentSol} SOL</span>
             {!bothZero && (
               <>
@@ -603,12 +629,22 @@ export default function JupApp() {
             <span className="jup-disc-item">
               Slip {(slippageBps / 100).toFixed(slippageBps % 100 === 0 ? 0 : 1)}%
             </span>
-            <span className="jup-disc-sep">|</span>
-            <span className="jup-disc-item is-lime">10% rake → 331n</span>
-            {quote && !quote.poolExists && !bothZero && (
+            {!bothZero && (
+              <span className="jup-disc-item is-lime" title={pool}>
+                Permanent LP{pool ? ` ${shortAddr(pool)}` : ""}
+              </span>
+            )}
+            {!bothZero && (
+              <span className="jup-disc-item">
+                10% rake · fees → 331n
+              </span>
+            )}
+            {setup && (
               <>
                 <span className="jup-disc-sep">|</span>
-                <span className="jup-disc-item is-warn">New pool init</span>
+                <span className="jup-disc-item is-warn">
+                  {quote?.poolExists ? `${missing} LP position needed` : "Pool setup required"}
+                </span>
               </>
             )}
           </div>
@@ -618,17 +654,17 @@ export default function JupApp() {
             type="button"
             className="jup-cta"
             onClick={onCtaClick}
-            disabled={isBusy || amtNum <= 0}
+            disabled={isBusy || amtNum <= 0 || inToken.decimals < 0 || outToken.decimals < 0 || Boolean(preview?.error)}
           >
             {isBusy && <span className="jup-cta-spinner" aria-hidden="true" />}
             <span>{ctaLabel}</span>
           </button>
 
           {/* ── Live Feedback / Receipt ── */}
-          {!dismissedReceipt && (quoteError || activeError || lastTxResult) && (
+          {!dismissedReceipt && txStatus !== "building" && (quoteError || activeError || lastTxResult) && (
             <div
               className={`jup-status-card ${
-                activeError || (quoteError && !lastTxResult)
+                activeError || sim?.ok === false || (quoteError && !lastTxResult)
                   ? "is-err"
                   : lastTxResult?.signature
                     ? "is-ok"

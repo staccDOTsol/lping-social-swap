@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Keypair, VersionedTransaction } from "@solana/web3.js";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { AddressLookupTableAccount, Keypair, VersionedTransaction } from "@solana/web3.js";
 import {
   DEFAULT_TIER,
   POPULAR_TOKENS,
@@ -10,14 +10,21 @@ import {
 } from "../../core/tokens.ts";
 import {
   LP_ZAP_PROGRAM_ID,
+  TOKEN_2022_PROGRAM_ID,
   ORCA_FEE_AUTHORITY_12NQ,
   ORCA_WHIRLPOOL_PROGRAM_ID,
   RAKE_RECIPIENT_331N,
   decodeBase64,
   encodeBase64,
+  encodeBase58,
   shortAddr,
 } from "../../core/codec.ts";
-import { V1_MAX_TX_BYTES, V1_VERSION_PREFIX } from "../../core/txv1.ts";
+import { decodeMint, type RpcAccountInfo } from "../../worker/solana.ts";
+import { STATIC_ALT_ADDRESS } from "../../core/swap-lock-v2.ts";
+import { verifySwapInstruction, type SwapIntent } from "./swapWire.ts";
+import { readPreview } from "./preview.ts";
+import { V1_MAX_TX_BYTES } from "../../core/txv1.ts";
+import { readSimulation, selectSwapWire, type SimulationValue } from "./swapPreflight.ts";
 
 export {
   POPULAR_TOKENS,
@@ -139,6 +146,8 @@ export interface QuoteResult {
   tier: OrcaTierConfig;
   whirlpool: string;
   poolExists: boolean;
+  setupRequired?: boolean;
+  rakePositionsReady?: { in: boolean; out: boolean };
   tickCurrent: number | null;
   inRange: { tickLower: number; tickUpper: number } | null;
   outRange: { tickLower: number; tickUpper: number } | null;
@@ -156,6 +165,7 @@ export interface SimulationSummary {
   err: string | null;
   unitsConsumed: number | null;
   logs: string[];
+  fee?: number;
 }
 
 export interface BuiltTxEntry {
@@ -178,6 +188,14 @@ export interface BuildTxResult {
   v0WireBase64?: string | null;
   altAddress?: string | null;
   txs?: BuiltTxEntry[];
+  v0Txs?: BuiltTxEntry[];
+  setupRequired?: boolean;
+  setupPlan?: { side: "A" | "B"; leg: "in" | "out" }[];
+  inputMint?: string;
+  outputMint?: string;
+  snapshotSlot?: number;
+  error?: string;
+  detail?: string;
   txBytesLength: number;
   v1BytesLength?: number | null;
   v0BytesLength?: number | null;
@@ -187,16 +205,24 @@ export interface BuildTxResult {
   exceedsAccountLimit: boolean;
   poolExists: boolean;
   rakePositionsReady?: { in: boolean; out: boolean };
-  reusedPositions?: { in: boolean; out: boolean };
+  reusedPositions?: { in: string | null; out: string | null };
   legsMask?: number;
   whirlpool: string;
   rakeVault?: string;
   requiredEphemeralSigners: Array<string | { pubkey: string; role: string }>;
-  breakdown?: Record<string, unknown>;
+  routeLabels?: string[];
+  breakdown?: {
+    grossIn: string;
+    tier?: string;
+    expectedSwapOut?: string;
+    inLock?: LockLegQuote;
+    outLock?: LockLegQuote;
+    netUserOut?: string;
+    minOut?: string;
+  };
   disclosure?: Record<string, unknown>;
   simulation?: SimulationSummary;
   signature?: string;
-  setupSignatures?: string[];
   slot?: number;
   explorerUrl?: string;
   holosolClaim?: { ok: boolean; pooled?: boolean; sessionUrl?: string; error?: string };
@@ -229,6 +255,7 @@ export interface SwapLockHook {
   quoteError: string | null;
   refreshQuote: () => void;
   wallet: string | null;
+  preview: ReturnType<typeof readPreview>;
   walletName: string | null;
   walletAvailable: boolean;
   txModeLabel: string;
@@ -316,6 +343,7 @@ export function parseUiAmount(str: string, decimals: number): bigint {
   const fracPart = match[2] || "";
   if (!match[1] && !match[2]) return 0n;
   const dec = Math.max(0, Math.min(18, Math.floor(decimals)));
+  if (/[1-9]/.test(fracPart.slice(dec))) return 0n;
   const fracPadded = (fracPart + "0".repeat(dec)).slice(0, dec);
   try {
     return BigInt(wholePart + fracPadded);
@@ -431,31 +459,17 @@ function detectTxMode(
   connected: string | null,
   stdWallet: WalletStandardFeature | null,
   detected: DetectedWallet | null,
-): { supportsV1: boolean; supportsV0Bundle: boolean; supportsV0Single: boolean; label: string } {
-  if (!connected) {
-    return { supportsV1: false, supportsV0Bundle: false, supportsV0Single: false, label: "Preview" };
-  }
+) {
   const f = stdWallet?.features;
-  const hasStdV1 = Boolean(
-    f && ("solana:signAndSendTransactionV1" in f || "solana:signTransactionV1" in f),
-  );
-  if (hasStdV1) {
-    return { supportsV1: true, supportsV0Bundle: true, supportsV0Single: true, label: "Tx v1" };
-  }
   const inj = detected?.kind === "injected" ? detected.provider : null;
-  const hasBundle = Boolean(
-    inj?.signAllTransactions || (f && ("solana:signAllTransactions" in f || "solana:signTransaction" in f)),
-  );
-  if (hasBundle) {
-    return { supportsV1: false, supportsV0Bundle: true, supportsV0Single: true, label: "v0 bundle" };
+  if (connected && f && ("solana:signAndSendTransactionV1" in f || "solana:signTransactionV1" in f)) {
+    return { supportsV1: true, supportsV0: false, label: "Tx v1" };
   }
-  const hasSingle = Boolean(
-    inj?.signTransaction || (f && "solana:signAndSendTransaction" in f),
-  );
-  if (hasSingle) {
-    return { supportsV1: false, supportsV0Bundle: false, supportsV0Single: true, label: "v0" };
+  if (connected && (inj?.signAllTransactions || inj?.signTransaction ||
+      (f && ("solana:signAllTransactions" in f || "solana:signTransaction" in f)))) {
+    return { supportsV1: false, supportsV0: true, label: "v0 + ALT" };
   }
-  return { supportsV1: false, supportsV0Bundle: false, supportsV0Single: false, label: "Preview" };
+  return { supportsV1: false, supportsV0: false, label: "Preview" };
 }
 
 async function signMessageEd25519(kp: Keypair, messageBytes: Uint8Array): Promise<Uint8Array | null> {
@@ -493,6 +507,10 @@ async function sendAndConfirmBase64(signedBase64: string): Promise<{ sig: string
   ]);
   if (!sig) throw new Error("RPC sendTransaction returned empty signature");
 
+  return waitForConfirmation(sig);
+}
+
+async function waitForConfirmation(sig: string): Promise<{ sig: string; slot: number }> {
   for (let attempt = 0; attempt < 25; attempt++) {
     const st = await rpcCall<{ value?: Array<{ slot?: number; err?: unknown; confirmationStatus?: string } | null> }>(
       "getSignatureStatuses",
@@ -510,30 +528,20 @@ async function sendAndConfirmBase64(signedBase64: string): Promise<{ sig: string
   throw new Error(`Sent ${sig} — confirmation pending. Check Solscan before retrying.`);
 }
 
-async function simulateWire(wireBase64: string): Promise<SimulationSummary> {
+async function simulateWire(wireBase64: string, lockMask: number, minContextSlot?: number): Promise<SimulationSummary> {
   try {
-    const sim = await rpcCall<{
-      value?: { err?: unknown; unitsConsumed?: number; logs?: string[] };
-    }>("simulateTransaction", [
+    const sim = await rpcCall<{ context?: { slot?: number }; value?: SimulationValue }>("simulateTransaction", [
       wireBase64,
       {
         encoding: "base64",
         sigVerify: false,
-        replaceRecentBlockhash: true,
-        commitment: "processed",
+        replaceRecentBlockhash: false,
+        commitment: "confirmed",
+        minContextSlot,
       },
     ]);
-    const val = sim?.value;
-    if (!val) {
-      return { attempted: true, ok: false, err: "empty simulation response", unitsConsumed: null, logs: [] };
-    }
-    return {
-      attempted: true,
-      ok: val.err === null || val.err === undefined,
-      err: val.err ? JSON.stringify(val.err) : null,
-      unitsConsumed: typeof val.unitsConsumed === "number" ? val.unitsConsumed : null,
-      logs: Array.isArray(val.logs) ? val.logs.slice(-16) : [],
-    };
+    if (minContextSlot && (sim?.context?.slot ?? 0) < minContextSlot) throw new Error("Stale simulation · Retry.");
+    return readSimulation(sim?.value, lockMask);
   } catch (e) {
     return {
       attempted: true,
@@ -558,9 +566,11 @@ export function useSwapLock(variant: Variant): SwapLockHook {
   const [state, setState] = useState<AppState>(() => makeInitialState(variant));
   const [inMint, setInMintRaw] = useState<string>(() => readUrlMint("inputMint", SOL_MINT));
   const [outMint, setOutMintRaw] = useState<string>(() => readUrlMint("outputMint", USDC_MINT));
-  const [amountUi, setAmountUi] = useState<string>("0.1");
-  const [inBps, setInBpsRaw] = useState<number>(45);
-  const [outBps, setOutBpsRaw] = useState<number>(45);
+  const [preview] = useState(() => variant === "jup" && typeof window !== "undefined"
+    ? readPreview(new URLSearchParams(window.location.search)) : null);
+  const [amountUi, setAmountUi] = useState(preview?.amount ?? "0.1");
+  const [inBps, setInBpsRaw] = useState(preview?.inBps ?? 45);
+  const [outBps, setOutBpsRaw] = useState(preview?.outBps ?? 45);
   const [slippageBps, setSlippageBpsRaw] = useState<number>(50);
   const [tierId, setTierId] = useState<string>(DEFAULT_TIER.id);
 
@@ -571,7 +581,7 @@ export function useSwapLock(variant: Variant): SwapLockHook {
 
   const [wallet, setWallet] = useState<string | null>(null);
   const [walletName, setWalletName] = useState<string | null>(null);
-  const [walletAvailable, setWalletAvailable] = useState<boolean>(() => Boolean(detectSolanaWallet()));
+  const [walletAvailable, setWalletAvailable] = useState<boolean>(() => !preview && Boolean(detectSolanaWallet()));
   const [walletError, setWalletError] = useState<string | null>(null);
   const standardWalletsRef = useRef<WalletStandardFeature[]>([]);
   const activeStandardWalletRef = useRef<WalletStandardFeature | null>(null);
@@ -581,19 +591,47 @@ export function useSwapLock(variant: Variant): SwapLockHook {
   const [lastTxResult, setLastTxResult] = useState<BuildTxResult | null>(null);
   const [lastError, setLastError] = useState<string | null>(null);
 
+  // Ignore a late response for a different trade, wallet or disconnected session.
+  const tradeKey = JSON.stringify([wallet, inMint, outMint, amountUi, inBps, outBps, slippageBps, tierId, quoteNonce]);
+  const currentTrade = useRef(tradeKey);
+  useLayoutEffect(() => {
+    currentTrade.current = tradeKey;
+    setLastError(null);
+    setLastTxResult((last) => last?.signature ? last : null);
+    return () => { currentTrade.current = ""; };
+  }, [tradeKey]);
+
   const modeInfo = useMemo(
-    () => detectTxMode(wallet, activeStandardWalletRef.current, activeInjectedRef.current ?? detectSolanaWallet()),
+    () => detectTxMode(wallet, activeStandardWalletRef.current, activeInjectedRef.current),
     [wallet, walletName],
   );
 
-  const inToken = useMemo<TokenInfo>(
-    () => findToken(inMint) ?? state.tokens.find((t) => t.mint === inMint) ?? POPULAR_TOKENS[0],
-    [inMint, state.tokens],
-  );
-  const outToken = useMemo<TokenInfo>(
-    () => findToken(outMint) ?? state.tokens.find((t) => t.mint === outMint) ?? POPULAR_TOKENS[1],
-    [outMint, state.tokens],
-  );
+  // Deep links can reference assets outside the picker. Never borrow
+  // SOL/USDC decimals or symbols to price a different mint.
+  const [linkedTokens, setLinkedTokens] = useState<Record<string, TokenInfo>>({});
+  const resolveToken = (mint: string): TokenInfo => findToken(mint) ??
+    state.tokens.find(t => t.mint === mint) ?? linkedTokens[mint] ?? {
+      mint, symbol: shortAddr(mint), name: mint, color: "#70839b", tokenProgram: "spl", decimals: -1,
+    };
+  const inToken = resolveToken(inMint);
+  const outToken = resolveToken(outMint);
+  const missingMint = inToken.decimals < 0 ? inMint : outToken.decimals < 0 ? outMint : null;
+  useEffect(() => {
+    if (!missingMint) return;
+    let active = true;
+    rpcCall<{ value: RpcAccountInfo | null }>("getAccountInfo",
+      [missingMint, { encoding: "base64", commitment: "confirmed" }]).then(result => {
+      const { decimals, program } = decodeMint(result.value);
+      if (decimals > 18) throw new Error("Unsupported mint precision");
+      if (active) setLinkedTokens(prev => ({ ...prev, [missingMint]: {
+        mint: missingMint, name: missingMint, symbol: shortAddr(missingMint), decimals,
+        tokenProgram: program === TOKEN_2022_PROGRAM_ID ? "token22" : "spl", color: "#70839b",
+      } }));
+    }).catch(() => {
+      if (active) setQuoteError("Token unavailable · Check the mint or refresh.");
+    });
+    return () => { active = false; };
+  }, [missingMint, quoteNonce]);
 
   const setInMint = useCallback(
     (mint: string) => {
@@ -660,7 +698,7 @@ export function useSwapLock(variant: Variant): SwapLockHook {
   }, [fetchState]);
 
   useEffect(() => {
-    if (typeof window === "undefined") return;
+    if (preview || typeof window === "undefined") return;
     const onRegister = (event: Event) => {
       const detail = (event as CustomEvent)?.detail;
       if (detail && typeof detail === "object" && "features" in detail) {
@@ -711,12 +749,15 @@ export function useSwapLock(variant: Variant): SwapLockHook {
       window.removeEventListener("wallet-standard:register-wallet", onRegister);
       window.clearTimeout(lateCheck);
     };
-  }, []);
+  }, [preview]);
 
   useEffect(() => {
+    setQuote(null);
+    setQuoteError(null);
     const atomic = parseUiAmount(amountUi, inToken.decimals);
-    if (atomic <= 0n || inMint === outMint) {
-      setQuoteError(null);
+    if (atomic <= 0n || inMint === outMint || missingMint) {
+      if (inMint === outMint) setQuoteError("Choose two different tokens");
+      else if (atomic <= 0n && !missingMint && amountUi) setQuoteError("Enter a valid amount");
       setQuoteLoading(false);
       return;
     }
@@ -740,8 +781,15 @@ export function useSwapLock(variant: Variant): SwapLockHook {
           cache: "no-store",
         });
         const data = (await res.json()) as QuoteResult & { error?: string };
+        if (controller.signal.aborted) return;
         if (!res.ok || !data.ok) {
           setQuoteError(data.error || `Quote failed (${res.status})`);
+          return;
+        }
+        if (data.inputMint !== inMint || data.outputMint !== outMint ||
+            data.grossIn !== atomic.toString() || data.inLock?.bps !== inBps ||
+            data.outLock?.bps !== outBps || data.tier?.id !== tierId) {
+          setQuoteError("Quote changed · Refresh and retry.");
           return;
         }
         setQuote(data);
@@ -757,9 +805,10 @@ export function useSwapLock(variant: Variant): SwapLockHook {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [amountUi, inMint, outMint, inToken.decimals, inBps, outBps, slippageBps, tierId, quoteNonce]);
+  }, [amountUi, inMint, outMint, inToken.decimals, missingMint, inBps, outBps, slippageBps, tierId, quoteNonce]);
 
   const connect = useCallback(async () => {
+    if (preview) return;
     setWalletError(null);
     // Prefer Wallet Standard if it exposes native v1 signing
     const stdV1 = standardWalletsRef.current.find(
@@ -829,12 +878,12 @@ export function useSwapLock(variant: Variant): SwapLockHook {
     }
 
     setWalletError("No Solana wallet detected (Phantom, Solflare, or Backpack). Tap action to preview live TransactionV1.");
-  }, []);
+  }, [preview]);
 
   const disconnect = useCallback(async () => {
     setWalletError(null);
     try {
-      const detected = activeInjectedRef.current ?? detectSolanaWallet();
+      const detected = activeInjectedRef.current;
       if (detected?.kind === "injected" && detected.provider.disconnect) {
         await detected.provider.disconnect();
       }
@@ -855,40 +904,29 @@ export function useSwapLock(variant: Variant): SwapLockHook {
 
   const executeSwapAndLock = useCallback(async () => {
     setLastError(null);
+    setLastTxResult(null);
     const atomic = parseUiAmount(amountUi, inToken.decimals);
-    if (atomic <= 0n) {
-      setLastError("Enter an amount greater than 0");
+    if (atomic <= 0n || inMint === outMint || missingMint) {
+      setLastError(missingMint ? "Check token details" : inMint === outMint ? "Choose two different tokens" : "Enter a valid amount");
       setTxStatus("error");
       return;
     }
 
     setTxStatus("building");
     try {
-      const kpVaultA = Keypair.generate();
-      const kpVaultB = Keypair.generate();
+      if (preview?.error) throw new Error(preview.error);
       const kpInUserPosMint = Keypair.generate();
-      const kpInRakePosMint = Keypair.generate();
       const kpOutUserPosMint = Keypair.generate();
-      const kpOutRakePosMint = Keypair.generate();
-
-      const allEphemeral = [
-        kpVaultA,
-        kpVaultB,
-        kpInUserPosMint,
-        kpInRakePosMint,
-        kpOutUserPosMint,
-        kpOutRakePosMint,
-      ];
       const signerKeypairs = new Map<string, Keypair>(
-        allEphemeral.map((kp) => [kp.publicKey.toBase58(), kp]),
+        [kpInUserPosMint, kpOutUserPosMint].map((kp) => [kp.publicKey.toBase58(), kp]),
       );
 
-      const isPreviewOnly = !wallet;
-      const userPubkey = wallet ?? RAKE_RECIPIENT_331N;
+      const userPubkey = preview?.wallet ?? wallet ?? RAKE_RECIPIENT_331N;
       const stdWallet = activeStandardWalletRef.current;
-      const injected = activeInjectedRef.current ?? detectSolanaWallet();
+      const injected = activeInjectedRef.current;
       const caps = detectTxMode(wallet, stdWallet, injected);
-      const requestedFormat = caps.supportsV1 ? "v1" : "auto";
+      const canUseV0 = caps.supportsV0;
+      const requestedFormat = canUseV0 ? "auto" : "v1";
 
       const buildRes = await fetch("/api/build-tx", {
         method: "POST",
@@ -904,65 +942,71 @@ export function useSwapLock(variant: Variant): SwapLockHook {
           tierId,
           txFormat: requestedFormat,
           ephemeral: {
-            vaultA: kpVaultA.publicKey.toBase58(),
-            vaultB: kpVaultB.publicKey.toBase58(),
             inUserPosMint: kpInUserPosMint.publicKey.toBase58(),
-            inRakePosMint: kpInRakePosMint.publicKey.toBase58(),
             outUserPosMint: kpOutUserPosMint.publicKey.toBase58(),
-            outRakePosMint: kpOutRakePosMint.publicKey.toBase58(),
           },
         }),
       });
 
-      const built = (await buildRes.json()) as BuildTxResult & { error?: string };
-      if (!buildRes.ok || !built.ok || !built.wireBase64) {
-        throw new Error(built.error || `Build failed (${buildRes.status})`);
-      }
-
-      const v1Wire = built.v1WireBase64 ?? built.wireBase64;
-      const simulation = await simulateWire(v1Wire);
-
-      if (isPreviewOnly) {
+      const built = (await buildRes.json()) as BuildTxResult;
+      if (!buildRes.ok) built.ok = false;
+      const previewV1 = canUseV0 && built.exceedsV0Limit;
+      const intent: SwapIntent = {
+        payer: userPubkey, amount: atomic.toString(), inBps, outBps, slippageBps,
+        inputMint: inMint, outputMint: outMint, tierId,
+        format: canUseV0 && !previewV1 ? "v0" : "v1",
+        positionMints: [...signerKeypairs.keys()],
+      };
+      const entry = selectSwapWire(built, intent);
+      await verifySwapInstruction(entry, intent, built.breakdown!.minOut!, built.whirlpool, async () => {
+        const alt = await rpcCall<{ value?: { data: [string, string] } }>("getAccountInfo", [
+          STATIC_ALT_ADDRESS, { encoding: "base64", commitment: "confirmed", minContextSlot: built.snapshotSlot },
+        ]);
+        if (!alt.value) throw new Error("Address lookup unavailable · Retry.");
+        return AddressLookupTableAccount.deserialize(decodeBase64(alt.value.data[0])).addresses.map(k => k.toBase58());
+      });
+      const selected = {
+        ...built, format: entry.format, wireBase64: entry.wireBase64,
+        txVersion: entry.format === "v1" ? 1 : 0, txBytesLength: entry.bytesLength,
+        accountCount: entry.accountCount,
+      };
+      // A "check setup" click cannot turn into an approval prompt, even
+      // if another user creates the missing position while this is building.
+      const previewOnly = Boolean(preview || quote?.setupRequired || !wallet ||
+        (!canUseV0 && !caps.supportsV1) || previewV1);
+      if (currentTrade.current !== tradeKey) throw new Error("Swap changed · Retry for the current settings.");
+      setLastTxResult({ ...selected, isPreviewOnly: previewOnly });
+      const simulation = await simulateWire(entry.wireBase64, (inBps ? 1 : 0) | (outBps ? 2 : 0), built.snapshotSlot);
+      if (currentTrade.current !== tradeKey) throw new Error("Swap changed · Retry for the current settings.");
+      if (previewOnly) {
         setLastTxResult({
-          ...built,
-          isPreviewOnly: true,
-          simulation,
-          walletSupportNote:
-            "Read-only preview (0x81 TransactionV1 + +0.0001 SOL Holosol RPC pool). Connect a Solana wallet to sign via Tx v1 or v0 bundle.",
+          ...selected, isPreviewOnly: true, simulation,
+          walletSupportNote: quote?.setupRequired
+            ? "LP ready · Refresh the quote to continue. Nothing signed."
+            : !wallet
+            ? `Read-only preview · ${preview ? "wallet" : "sample wallet"} ${shortAddr(userPubkey)}`
+            : previewV1
+              ? `Preview only · v0 needs ${built.v0BytesLength} B / 1,232 B. Use a v1 wallet.`
+              : `Preview only · ${walletName ?? "Wallet"} cannot sign this transaction.`,
         });
         setTxStatus("previewed");
         return;
       }
-
-      const partialSignV1 = async (b64: string): Promise<Uint8Array> => {
-        const raw = decodeBase64(b64);
-        const signed = Uint8Array.from(raw);
-        if (raw.length > 41 && raw[0] === V1_VERSION_PREFIX) {
-          const numSigs = raw[1];
-          const numAddrs = raw[41];
-          const msgEnd = raw.length - numSigs * 64;
-          if (msgEnd > 42 && numSigs > 0 && numAddrs >= numSigs) {
-            const messageBytes = raw.subarray(0, msgEnd);
-            for (let s = 1; s < numSigs; s++) {
-              const addrStart = 42 + s * 32;
-              const matchKp = [...signerKeypairs.values()].find((kp) => {
-                const b = kp.publicKey.toBytes();
-                for (let i = 0; i < 32; i++) {
-                  if (b[i] !== raw[addrStart + i]) return false;
-                }
-                return true;
-              });
-              if (matchKp) {
-                const sig = await signMessageEd25519(matchKp, messageBytes);
-                if (sig && sig.length === 64) signed.set(sig, msgEnd + s * 64);
-              }
-            }
-          }
+      if (!simulation.ok || simulation.fee == null) {
+        throw new Error(`Simulation failed · ${simulation.err || "Network fee unavailable."} Nothing signed.`);
+      }
+      const assertConnected = () => {
+        const account = stdWallet?.accounts?.find((account) => account.address === wallet);
+        const address = injected?.kind === "injected" ? extractPubkey(injected.provider.publicKey) : account?.address;
+        if (currentTrade.current !== tradeKey || activeStandardWalletRef.current !== stdWallet ||
+            activeInjectedRef.current !== injected || address !== wallet) {
+          throw new Error("Swap or wallet changed · Reconnect and retry.");
         }
-        return signed;
+        return account;
       };
-
-      const postConfirmRecord = async (sig: string, slot: number, setupSignatures: string[] = []) => {
+      assertConnected();
+      setLastTxResult({ ...selected, simulation });
+      const postConfirmRecord = async (sig: string, slot: number) => {
         await fetch("/api/record-lock", {
           method: "POST",
           headers: { "content-type": "application/json" },
@@ -984,11 +1028,10 @@ export function useSwapLock(variant: Variant): SwapLockHook {
         }
 
         setLastTxResult({
-          ...built,
+          ...selected,
           isPreviewOnly: false,
           simulation,
           signature: sig,
-          setupSignatures,
           slot,
           explorerUrl: `https://solscan.io/tx/${sig}`,
           holosolClaim,
@@ -997,142 +1040,88 @@ export function useSwapLock(variant: Variant): SwapLockHook {
         void fetchState();
       };
 
-      // Mode 1: STRICT TransactionV1 (0x81) primary via Wallet Standard v1 hooks
-      setTxStatus("signing");
-      if (caps.supportsV1 && stdWallet?.features) {
-        const txEntries =
-          Array.isArray(built.txs) && built.txs.length > 0
-            ? built.txs
-            : [{ role: "swap_lock" as const, format: "v1" as const, wireBase64: v1Wire, bytesLength: built.txBytesLength, accountCount: built.accountCount, exceedsLimit: built.exceedsV1Limit, exceedsAccountLimit: built.exceedsAccountLimit, requiredEphemeralSigners: built.requiredEphemeralSigners }];
-        const v1Send = stdWallet.features["solana:signAndSendTransactionV1"] as
-          | { signAndSendTransactionV1?: (input: { transaction: Uint8Array }) => Promise<{ signature: string }> }
-          | undefined;
-        const v1Sign = stdWallet.features["solana:signTransactionV1"] as
-          | { signTransactionV1?: (input: { transaction: Uint8Array }) => Promise<{ signedTransaction: Uint8Array }> }
-          | undefined;
-
-        const setupSigs: string[] = [];
-        let finalSig = "";
-        let finalSlot = 0;
-        for (const entry of txEntries) {
-          const prepared = await partialSignV1(entry.wireBase64);
-          if (v1Send?.signAndSendTransactionV1) {
-            const sent = await v1Send.signAndSendTransactionV1({ transaction: prepared });
-            if (!sent?.signature) throw new Error("Wallet returned empty v1 signature");
-            setTxStatus("confirming");
-            let slot = 0;
-            for (let attempt = 0; attempt < 25; attempt++) {
-              const st = await rpcCall<{ value?: Array<{ slot?: number; err?: unknown; confirmationStatus?: string } | null> }>(
-                "getSignatureStatuses",
-                [[sent.signature], { searchTransactionHistory: false }],
-              );
-              const item = st?.value?.[0];
-              if (item?.err) throw new Error(`Tx failed: ${JSON.stringify(item.err)}`);
-              if (item?.confirmationStatus === "confirmed" || item?.confirmationStatus === "finalized") {
-                slot = item.slot ?? 0;
-                break;
-              }
-              await new Promise((r) => window.setTimeout(r, 1200));
-            }
-            if (entry.role === "setup") setupSigs.push(sent.signature);
-            else { finalSig = sent.signature; finalSlot = slot; }
-          } else if (v1Sign?.signTransactionV1) {
-            const res = await v1Sign.signTransactionV1({ transaction: prepared });
-            setTxStatus("confirming");
-            const confirmed = await sendAndConfirmBase64(encodeBase64(res.signedTransaction));
-            if (entry.role === "setup") setupSigs.push(confirmed.sig);
-            else { finalSig = confirmed.sig; finalSlot = confirmed.slot; }
-          }
+      // The same single message that passed simulation goes to this wallet.
+      // Only the fresh position signatures may change before wallet approval.
+      const raw = decodeBase64(entry.wireBase64);
+      if (entry.format === "v1") {
+        const sigCount = raw[1];
+        const messageEnd = raw.length - sigCount * 64;
+        for (let i = 1; i < sigCount; i++) {
+          const start = 42 + i * 32;
+          const kp = signerKeypairs.get(encodeBase58(raw.subarray(start, start + 32)))!;
+          const sig = await signMessageEd25519(kp, raw.subarray(0, messageEnd));
+          if (!sig || sig.length !== 64) throw new Error("Position signature unavailable.");
+          raw.set(sig, messageEnd + i * 64);
         }
-        if (finalSig) {
-          await postConfirmRecord(finalSig, finalSlot, setupSigs);
+        const account = assertConnected();
+        if (!account) throw new Error("Reconnect your v1 wallet.");
+        const v1Send = stdWallet?.features?.["solana:signAndSendTransactionV1"] as
+          | { signAndSendTransactionV1?: (input: { transaction: Uint8Array; account: unknown }) => Promise<{ signature: string }> }
+          | undefined;
+        const v1Sign = stdWallet?.features?.["solana:signTransactionV1"] as
+          | { signTransactionV1?: (input: { transaction: Uint8Array; account: unknown }) => Promise<{ signedTransaction: Uint8Array }> }
+          | undefined;
+        setTxStatus("signing");
+        if (v1Send?.signAndSendTransactionV1) {
+          const sent = await v1Send.signAndSendTransactionV1({ transaction: raw, account });
+          if (!sent?.signature) throw new Error("Wallet returned empty v1 signature");
+          setTxStatus("confirming");
+          const confirmed = await waitForConfirmation(sent.signature);
+          await postConfirmRecord(confirmed.sig, confirmed.slot);
           return;
         }
-      }
-
-      // Mode 2: Automatic v0 (0x80) + ALT fallback for Phantom / Solflare / Backpack / Wallet Standard
-      const candidateEntries: BuiltTxEntry[] =
-        Array.isArray(built.txs) && built.txs.length > 0 && built.txs.every((t) => t.format === "v0" && !t.exceedsLimit)
-          ? built.txs
-          : Array.isArray((built as { v0Txs?: BuiltTxEntry[] }).v0Txs) &&
-              (built as { v0Txs?: BuiltTxEntry[] }).v0Txs!.length > 0 &&
-              (built as { v0Txs?: BuiltTxEntry[] }).v0Txs!.every((t) => !t.exceedsLimit)
-            ? (built as { v0Txs?: BuiltTxEntry[] }).v0Txs!
-            : built.v0WireBase64 && !built.exceedsV0Limit
-              ? [{ role: "swap_lock", format: "v0", wireBase64: built.v0WireBase64, bytesLength: built.v0BytesLength ?? 0, accountCount: built.accountCount, exceedsLimit: false, exceedsAccountLimit: built.exceedsAccountLimit, requiredEphemeralSigners: built.requiredEphemeralSigners }]
-              : [];
-
-      const inj = injected?.kind === "injected" ? injected.provider : null;
-      if (candidateEntries.length > 0 && (inj?.signAllTransactions || inj?.signTransaction || stdWallet?.features?.["solana:signAllTransactions"] || stdWallet?.features?.["solana:signTransaction"])) {
-        const vtxList = candidateEntries.map((entry) => {
-          const vtx = VersionedTransaction.deserialize(decodeBase64(entry.wireBase64));
-          const reqKeys = new Set(
-            entry.requiredEphemeralSigners.map((s) => (typeof s === "string" ? s : s.pubkey)),
-          );
-          const matchingKps = [...signerKeypairs.entries()]
-            .filter(([pk]) => reqKeys.has(pk))
-            .map(([, kp]) => kp);
-          if (matchingKps.length > 0) vtx.sign(matchingKps);
-          return vtx;
-        });
-
-        let signedVtxs: VersionedTransaction[];
-        if (inj?.signAllTransactions) {
-          signedVtxs = await inj.signAllTransactions(vtxList);
-        } else if (stdWallet?.features?.["solana:signAllTransactions"] && stdWallet.accounts?.[0]) {
-          const feat = stdWallet.features["solana:signAllTransactions"] as {
-            signAllTransactions: (inputs: Array<{ transaction: Uint8Array; account: unknown }>) => Promise<Array<{ signedTransaction: Uint8Array }>>;
-          };
-          const outs = await feat.signAllTransactions(
-            vtxList.map((vtx) => ({ transaction: vtx.serialize(), account: stdWallet.accounts![0] })),
-          );
-          signedVtxs = outs.map((o) => VersionedTransaction.deserialize(o.signedTransaction));
-        } else if (inj?.signTransaction) {
-          signedVtxs = [];
-          for (const vtx of vtxList) {
-            signedVtxs.push(await inj.signTransaction(vtx));
-          }
-        } else {
-          const feat = stdWallet!.features!["solana:signTransaction"] as {
-            signTransaction: (input: { transaction: Uint8Array; account: unknown }) => Promise<{ signedTransaction: Uint8Array }>;
-          };
-          signedVtxs = [];
-          for (const vtx of vtxList) {
-            const out = await feat.signTransaction({ transaction: vtx.serialize(), account: stdWallet!.accounts![0] });
-            signedVtxs.push(VersionedTransaction.deserialize(out.signedTransaction));
-          }
+        if (!v1Sign?.signTransactionV1) throw new Error("Reconnect your v1 wallet.");
+        const result = await v1Sign.signTransactionV1({ transaction: raw.slice(), account });
+        assertConnected();
+        if (result.signedTransaction.length !== raw.length ||
+            !raw.subarray(0, messageEnd).every((byte, i) => result.signedTransaction[i] === byte)) {
+          throw new Error("Wallet returned a different transaction.");
         }
-
         setTxStatus("confirming");
-        const setupSigs: string[] = [];
-        let finalSig = "";
-        let finalSlot = 0;
-        for (let i = 0; i < signedVtxs.length; i++) {
-          const confirmed = await sendAndConfirmBase64(encodeBase64(signedVtxs[i].serialize()));
-          if (candidateEntries[i].role === "setup") setupSigs.push(confirmed.sig);
-          else { finalSig = confirmed.sig; finalSlot = confirmed.slot; }
-        }
-        if (finalSig) {
-          await postConfirmRecord(finalSig, finalSlot, setupSigs);
-          return;
-        }
+        const confirmed = await sendAndConfirmBase64(encodeBase64(result.signedTransaction));
+        await postConfirmRecord(confirmed.sig, confirmed.slot);
+        return;
       }
 
-      // Honest preview fallback — NEVER fake a confirmed transaction!
-      const signedV1 = await partialSignV1(v1Wire);
-      const oversizeV0Note =
-        built.v0BytesLength && built.exceedsV0Limit
-          ? ` (first-time v0+ALT is ${built.v0BytesLength} B > 1,232 B; repeat swaps reuse your Orca NFTs & fit ~1,067 B!)`
-          : "";
-      setLastTxResult({
-        ...built,
-        wireBase64: encodeBase64(signedV1),
-        isPreviewOnly: true,
-        simulation,
-        walletSupportNote: `${walletName ?? "Connected wallet"} uses legacy/v0 signing${oversizeV0Note}. Native TransactionV1 (0x81, ${built.v1BytesLength ?? built.txBytesLength} B, ${built.accountCount} accts, +0.0001 SOL Holosol RPC pool) & live RPC simulation shown truthfully below.`,
-      });
-      setTxStatus("previewed");
+      const tx = VersionedTransaction.deserialize(raw);
+      const expectedMessage = tx.message.serialize();
+      if (tx.signatures.length > 1) {
+        tx.sign(tx.message.staticAccountKeys.slice(1, tx.signatures.length).map((key) => signerKeypairs.get(key.toBase58())!));
+      }
+      const account = assertConnected();
+      const inj = injected?.kind === "injected" ? injected.provider : null;
+      let signed: VersionedTransaction;
+      setTxStatus("signing");
+      if (inj?.signTransaction) {
+        signed = await inj.signTransaction(tx);
+      } else if (inj?.signAllTransactions) {
+        [signed] = await inj.signAllTransactions([tx]);
+      } else if (account && stdWallet?.features?.["solana:signTransaction"]) {
+        type Result = { signedTransaction: Uint8Array };
+        const feat = stdWallet.features["solana:signTransaction"] as {
+          signTransaction: (input: { transaction: Uint8Array; account: unknown }) => Promise<Result | Result[]>;
+        };
+        const result = await feat.signTransaction({ transaction: tx.serialize(), account });
+        signed = VersionedTransaction.deserialize((Array.isArray(result) ? result[0] : result).signedTransaction);
+      } else if (account && stdWallet?.features?.["solana:signAllTransactions"]) {
+        const feat = stdWallet.features["solana:signAllTransactions"] as {
+          signAllTransactions: (inputs: Array<{ transaction: Uint8Array; account: unknown }>) => Promise<Array<{ signedTransaction: Uint8Array }>>;
+        };
+        const [result] = await feat.signAllTransactions([{ transaction: tx.serialize(), account }]);
+        signed = VersionedTransaction.deserialize(result.signedTransaction);
+      } else {
+        throw new Error("Reconnect your v0 wallet.");
+      }
+      assertConnected();
+      const signedMessage = signed.message.serialize();
+      if (signedMessage.length !== expectedMessage.length || !expectedMessage.every((byte, i) => signedMessage[i] === byte)) {
+        throw new Error("Wallet returned a different transaction.");
+      }
+      setTxStatus("confirming");
+      const confirmed = await sendAndConfirmBase64(encodeBase64(signed.serialize()));
+      await postConfirmRecord(confirmed.sig, confirmed.slot);
     } catch (e) {
+      setLastTxResult(null);
       setLastError(e instanceof Error ? e.message : "Transaction build failed");
       setTxStatus("error");
     }
@@ -1148,17 +1137,22 @@ export function useSwapLock(variant: Variant): SwapLockHook {
     slippageBps,
     tierId,
     variant,
+    tradeKey,
+    missingMint,
+    preview,
+    quote?.setupRequired,
     fetchState,
   ]);
 
   const shareOnXUrl = useCallback(
     (customText?: string) => {
       const url = VARIANT_URLS[variant];
-      const defaultText = `Swapping ${amountUi} ${inToken.symbol} → ${outToken.symbol} while locking ${fmtBpsPct(inBps)} IN + ${fmtBpsPct(outBps)} OUT forever on Orca 12Nq (10% rake → 331n locked forever) + 0.0001 SOL Holosol RPC pool via lp-zap TransactionV1 (0x81).`;
+      const defaultText = `Explore ${inToken.symbol} → ${outToken.symbol}` +
+        (inBps || outBps ? ` · ${fmtBpsPct(inBps)} in + ${fmtBpsPct(outBps)} out to permanent Orca LP` : " · lock off");
       const text = customText ?? defaultText;
       return `https://twitter.com/intent/tweet?text=${encodeURIComponent(text)}&url=${encodeURIComponent(url)}`;
     },
-    [variant, amountUi, inToken.symbol, outToken.symbol, inBps, outBps],
+    [variant, inToken.symbol, outToken.symbol, inBps, outBps],
   );
 
   return {
@@ -1185,6 +1179,7 @@ export function useSwapLock(variant: Variant): SwapLockHook {
     quoteLoading,
     quoteError,
     refreshQuote,
+    preview,
     wallet,
     walletName,
     walletAvailable,
