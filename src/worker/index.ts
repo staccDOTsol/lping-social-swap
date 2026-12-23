@@ -320,7 +320,7 @@ async function handleQuote(url: URL, env: Env): Promise<Response> {
 
   const [jupQuote, state, priceData] = await Promise.all([
     fetchJupiterQuoteBestFit({ inputMint, outputMint, amount: swapIn, slippageBps }),
-    lockState({ rpcUrls, whirlpool: wpAddress, tier, mintA, mintB, inIsA, inBps, outBps }).catch(() => null),
+    lockState({ rpcUrls, whirlpool: wpAddress, tier, mintA, mintB, inIsA, inBps, outBps, quoteOnly: true }).catch(() => null),
     fetchLivePrices([inputMint, outputMint]),
   ]);
 
@@ -377,7 +377,10 @@ async function handleQuote(url: URL, env: Env): Promise<Response> {
     !rakePositionsReady.out && (findToken(outputMint)?.symbol ?? shortAddr(outputMint)),
   ].filter(Boolean);
   const payload: QuotePayload = {
-    setupReason: !setupRequired ? undefined : !wpSnap.exists
+    positionScan: state.directOnly ? "direct" : state.needsLock && wpSnap.exists ? "owner" : "none",
+    setupReason: !setupRequired ? undefined : state.directOnly
+      ? missing.join(" + ") + " lock unverified. Nothing signed."
+      : !wpSnap.exists
       ? "LP pool setup required · No swap or signature."
       : missing.join(" + ") + " lock needs a new rake position. Nothing signed.",
     ok: true,

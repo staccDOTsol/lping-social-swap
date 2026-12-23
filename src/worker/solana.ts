@@ -776,6 +776,49 @@ export async function confirmedAccounts(rpcUrls: readonly string[], addresses: s
   return res;
 }
 
+type PositionKey = Pick<FrozenOrcaPos, "posMint" | "posAta" | "pos">;
+
+function frozenCandidate(owner: string, pubkey: string, account: RpcAccountInfo): PositionKey | null {
+  if (account.owner !== TOKEN_2022_PROGRAM_ID) return null;
+  const d = decodeBase64(Array.isArray(account.data) ? account.data[0] : account.data);
+  if (d.length < 165 || (d.length > 165 && d[165] !== 2) ||
+      d[108] !== 2 || readU64Le(d, 64) !== 1n || encodeBase58(d.subarray(32, 64)) !== owner) return null;
+  const posMint = encodeBase58(d.subarray(0, 32));
+  if (pubkey !== ataAddress(owner, posMint, TOKEN_2022_PROGRAM_ID)) return null;
+  return { posMint, posAta: pubkey, pos: positionPda(posMint) };
+}
+
+function verifiedPosition(c: PositionKey, info: RpcAccountInfo | null, whirlpool: string): FrozenOrcaPos | null {
+  if (!info || info.owner !== ORCA_WHIRLPOOL_PROGRAM_ID) return null;
+  const d = decodeBase64(Array.isArray(info.data) ? info.data[0] : info.data);
+  if (d.length !== 216 || !D_POSITION_ACCOUNT.every((v, k) => d[k] === v) ||
+      encodeBase58(d.subarray(8, 40)) !== whirlpool ||
+      encodeBase58(d.subarray(40, 72)) !== c.posMint) return null;
+  return { ...c, whirlpool, tickLower: readI32Le(d, 88), tickUpper: readI32Le(d, 92) };
+}
+
+// A public quote may verify specific positions against the very same
+// confirmed account batch as the live pool. This never establishes that
+// no other position exists. Builds still require full owner discovery.
+function directQuotePositions(accounts: Array<RpcAccountInfo | null>, whirlpool: string,
+  tick: number, spacing: number, inIsA: boolean, needIn: boolean, needOut: boolean) {
+  const found: FrozenOrcaPos[] = [];
+  for (const [i, ref] of [FLAGSHIP_WSOL_USDC.rakeA, FLAGSHIP_WSOL_USDC.rakeB].entries()) {
+    const ata = accounts[i * 2];
+    const candidate = ata && frozenCandidate(RAKE_VAULT_PDA, ref.posAta, ata);
+    if (!candidate || candidate.pos !== ref.pos) throw new Error("Unverified position owner");
+    const hit = verifiedPosition(candidate, accounts[i * 2 + 1], whirlpool);
+    if (!hit) throw new Error("Unverified position account");
+    found.push(hit);
+  }
+  const select = (isA: boolean) => {
+    const hit = pickPosition(found, tick, spacing, isA);
+    return hit && toVaultPosMeta(hit, spacing);
+  };
+  return { rakeIn: needIn ? select(inIsA) : null, rakeOut: needOut ? select(!inIsA) : null,
+    userIn: null, userOut: null };
+}
+
 export async function discoverFrozenOrcaPositions(
   rpcUrls: readonly string[], owner: string, whirlpool: string, minContextSlot?: number,
 ): Promise<FrozenOrcaPos[]> {
@@ -788,16 +831,10 @@ export async function discoverFrozenOrcaPositions(
   if (!Array.isArray(res?.value) || !Number.isSafeInteger(res.context?.slot) ||
       res.context.slot < (minContextSlot ?? 0)) throw new Error("Incomplete token account snapshot");
 
-  const candidates: Array<Pick<FrozenOrcaPos, "posMint" | "posAta" | "pos">> = [];
-  for (const {pubkey, account} of res.value) {
-    if (account.owner !== TOKEN_2022_PROGRAM_ID) continue;
-    const d = decodeBase64(Array.isArray(account.data) ? account.data[0] : account.data);
-    if (d.length < 165 || (d.length > 165 && d[165] !== 2) ||
-        d[108] !== 2 || readU64Le(d, 64) !== 1n || encodeBase58(d.subarray(32, 64)) !== owner) continue;
-    const posMint = encodeBase58(d.subarray(0, 32));
-    if (pubkey !== ataAddress(owner, posMint, TOKEN_2022_PROGRAM_ID)) continue;
-    candidates.push({ posMint, posAta: pubkey, pos: positionPda(posMint) });
-  }
+  const candidates = res.value.flatMap(({pubkey, account}) => {
+    const hit = frozenCandidate(owner, pubkey, account);
+    return hit ? [hit] : [];
+  });
 
   const found: FrozenOrcaPos[] = [];
   // getMultipleAccounts accepts at most 100 keys. A valid replacement can
@@ -806,13 +843,8 @@ export async function discoverFrozenOrcaPositions(
     const batch = candidates.slice(base, base + 100);
     const { value } = await confirmedAccounts(rpcUrls, batch.map(c => c.pos), res.context.slot);
     for (const [i, c] of batch.entries()) {
-      const info = value[i];
-      if (!info || info.owner !== ORCA_WHIRLPOOL_PROGRAM_ID) continue;
-      const d = decodeBase64(Array.isArray(info.data) ? info.data[0] : info.data);
-      if (d.length !== 216 || !D_POSITION_ACCOUNT.every((v, k) => d[k] === v) ||
-          encodeBase58(d.subarray(8, 40)) !== whirlpool ||
-          encodeBase58(d.subarray(40, 72)) !== c.posMint) continue;
-      found.push({ ...c, whirlpool, tickLower: readI32Le(d, 88), tickUpper: readI32Le(d, 92) });
+      const hit = verifiedPosition(c, value[i], whirlpool);
+      if (hit) found.push(hit);
     }
   }
   return found;
@@ -868,9 +900,13 @@ export async function lockState(params: {
   inBps: number;
   outBps: number;
   user?: string;
+  quoteOnly?: boolean;
 }) {
   const { rpcUrls, whirlpool, tier, mintA, mintB, inIsA, inBps, outBps, user } = params;
-  const { context, value: [pool, a, b] } = await confirmedAccounts(rpcUrls, [whirlpool, mintA, mintB]);
+  const directKeys = params.quoteOnly && !user && whirlpool === FLAGSHIP_WSOL_USDC.whirlpool && (inBps || outBps)
+    ? [FLAGSHIP_WSOL_USDC.rakeA, FLAGSHIP_WSOL_USDC.rakeB].flatMap(p => [p.posAta, p.pos]) : [];
+  const { context, value: [pool, a, b, ...direct] } =
+    await confirmedAccounts(rpcUrls, [whirlpool, mintA, mintB, ...directKeys]);
   const tokenA = decodeMint(a, mintA);
   const tokenB = decodeMint(b, mintB);
   validateLockMints(inIsA ? tokenA : tokenB, inIsA ? tokenB : tokenA, inBps, outBps);
@@ -885,10 +921,15 @@ export async function lockState(params: {
       throw new Error("Invalid Whirlpool account");
     }
   }
+  let directOnly = false;
   const posDiscovery = needsLock && wpSnap.exists
     ? await resolveRakeAndUserPositions({
         rpcUrls, user, whirlpool, tickCurrent: wpSnap.tickCurrent!, tickSpacing: tier.tickSpacing,
         inIsA, needIn: inBps > 0, needOut: outBps > 0, minContextSlot: context.slot,
+      }).catch(error => {
+        if (!directKeys.length) throw error;
+        directOnly = true;
+        return directQuotePositions(direct, whirlpool, wpSnap.tickCurrent!, tier.tickSpacing, inIsA, inBps > 0, outBps > 0);
       })
     : { rakeIn: null, rakeOut: null, userIn: null, userOut: null };
   const rakePositionsReady = {
@@ -897,7 +938,7 @@ export async function lockState(params: {
   };
   const [input, output] = inIsA ? [tokenA, tokenB] : [tokenB, tokenA];
   return {
-    snapshotSlot: context.slot, wpSnap, posDiscovery, rakePositionsReady, needsLock,
+    snapshotSlot: context.slot, wpSnap, posDiscovery, rakePositionsReady, needsLock, directOnly,
     setupRequired: !rakePositionsReady.in || !rakePositionsReady.out,
     inTokenProgram: input.program, outTokenProgram: output.program,
     inDec: input.decimals, outDec: output.decimals,

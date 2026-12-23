@@ -137,6 +137,7 @@ export interface WhirlpoolSnapshot {
 }
 
 export interface QuotePayload {
+  positionScan: "direct" | "owner" | "none";
   setupReason?: string;
   snapshotSlot: number;
   setupRequired: boolean;

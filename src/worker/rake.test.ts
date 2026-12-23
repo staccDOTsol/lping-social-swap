@@ -192,6 +192,8 @@ test("build endpoint withholds missing B, adopts a later replacement, and reject
   let unavailable = false;
   const quoteReads: string[] = [];
   let quoteDown = false;
+  let brokenAta = false;
+  let wrongPool = false;
   const positions = new Map([
     [F.rakeB.pos as string, account(position(F.rakeB.posMint, -443520, -28416))],
     [positionPda(replacement), account(position(replacement))],
@@ -220,6 +222,15 @@ test("build endpoint withholds missing B, adopts a later replacement, and reject
       return Response.json({ result: reply(keys === owner ? items : []) });
     }
     assert.equal(method, "getMultipleAccounts");
+    if (keys.length === 7 && keys[0] === F.whirlpool) {
+      const a = position(F.rakeA.posMint, -28160, 443520);
+      if (wrongPool) a[8] ^= 1;
+      const b = token(F.rakeB.posMint);
+      if (brokenAta) b[108] = 1;
+      return Response.json({result:reply([pool(-28459), mint(9), mint(6),
+        item(F.rakeA.posMint).account, account(a),
+        account(b, TOKEN_2022_PROGRAM_ID), account(position(F.rakeB.posMint, -443520, -28416))])});
+    }
     const values = keys[0] !== F.whirlpool
       ? keys.map((k: string) => positions.get(k))
       : keys.length === 1 ? [pool(drift ? -28672 : -28459)] : [pool(-28459), mint(9), mint(6)];
@@ -276,6 +287,17 @@ test("build endpoint withholds missing B, adopts a later replacement, and reject
   assert.equal(offline.status, 503);
   assert.ok(!offline.json.setupPlan);
   assert.equal(quoteReads.length, beforeBuild);
+  drift = false;
+  const partial = await (await quote()).json();
+  assert.equal(partial.positionScan, "direct");
+  assert.equal(partial.setupRequired, true);
+  assert.equal(partial.rakePositionsReady.in, false);
+  assert.match(partial.setupReason, /unverified/);
+  assert.ok(!partial.setupPlan && !partial.wireBase64);
+  brokenAta = true;
+  assert.equal((await quote()).status, 503);
+  brokenAta = false;
+  wrongPool = true;
   assert.equal((await quote()).status, 503);
 });
 
