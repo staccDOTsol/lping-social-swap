@@ -1718,3 +1718,5 @@ select {
 @media(prefers-reduced-motion:reduce){.vault-shell *{animation-duration:.01ms!important;transition-duration:.01ms!important}}
 
 .vault-cta-btn:not(.is-zero){background:#0c765e;color:#fff;border-color:#064c3d;text-transform:none;letter-spacing:0}.vault-cta-btn:not(.is-zero):hover:not(:disabled){background:#095d4c}.vault-cta-btn::after{display:none}.vault-preset-chip{border-radius:10px}.vault-preset-chip.is-selected{box-shadow:0 3px 0 var(--v-green-lip)}
+
+@media(max-width:760px){.vault-intro{margin:12px 0;gap:10px}.vault-intro p{font-size:13px;line-height:1.4}.vault-intro h1{font-size:30px;margin:5px 0 8px}.vault-personal{padding:12px;gap:6px;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center}.vault-personal strong{font-size:25px}.vault-personal>span:last-child{grid-column:1/-1}.vault-hero{padding:10px 0;margin-bottom:12px;gap:6px}.vault-hero-metric-row{justify-content:flex-start;gap:7px}.vault-stat-pills{gap:6px}.vault-plan-header{margin:2px 0 7px}.vault-plan-header p{font-size:12px;line-height:1.4}}

@@ -419,6 +419,7 @@ export async function fetchJupiterQuote(params: {
   slippageBps: number;
   onlyDirectRoutes?: boolean;
   maxAccounts?: number;
+  excludeDexes?: readonly string[];
 }): Promise<JupQuoteResponse> {
   const qs = new URLSearchParams({
     inputMint: params.inputMint,
@@ -431,6 +432,7 @@ export async function fetchJupiterQuote(params: {
   if (params.onlyDirectRoutes) {
     qs.set("onlyDirectRoutes", "true");
   }
+  if (params.excludeDexes?.length) qs.set("excludeDexes", params.excludeDexes.join(","));
   const res = await fetchWithTimeout(
     `${JUP_QUOTE_V1_URL}?${qs.toString()}`,
     { headers: { accept: "application/json" } },

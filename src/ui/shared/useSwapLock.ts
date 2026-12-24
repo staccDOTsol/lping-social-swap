@@ -3,7 +3,7 @@ import { readMint, validateLockMints, type MintAccount } from "../../core/mint.t
 import { isValidPubkey } from "../../core/swap-lock.ts";
 import { checkWalletReady, waitForWallet } from "./walletConnect.ts";
 import { readPreview } from "./preview.ts";
-import { verifySwapInstruction, type SwapIntent } from "./swapWire.ts";
+import { verifySwapInstruction, type SwapIntent, type ProofPosition } from "./swapWire.ts";
 import { STATIC_ALT_ADDRESS } from "../../core/swap-lock-v2.ts";
 import { AddressLookupTableAccount, Keypair, VersionedTransaction } from "@solana/web3.js";
 import {
@@ -26,7 +26,7 @@ import {
 } from "../../core/codec.ts";
 import { V1_MAX_TX_BYTES } from "../../core/txv1.ts";
 import { completeApprovedCosignV1 } from "./cosignV1.ts";
-import { readSimulation, selectSwapWire, type SimulationValue } from "./swapPreflight.ts";
+import { readSimulation, selectSwapWire, proofAccountAddresses, verifyPositionProofs, type SimAccount, type SimulationValue } from "./swapPreflight.ts";
 
 export {
   POPULAR_TOKENS,
@@ -560,26 +560,23 @@ async function waitForConfirmation(sig: string): Promise<{ sig: string; slot: nu
   throw new Error(`Sent ${sig} — confirmation pending. Check Solscan before retrying.`);
 }
 
-async function simulateWire(wireBase64: string, lockMask: number): Promise<SimulationSummary> {
+async function simulateWire(wireBase64: string, lockMask: number, proofs: readonly ProofPosition[], snapshotSlot?:number): Promise<SimulationSummary> {
   try {
-    const sim = await rpcCall<{ value?: SimulationValue }>("simulateTransaction", [
-      wireBase64,
-      {
-        encoding: "base64",
-        sigVerify: false,
-        replaceRecentBlockhash: false,
-        commitment: "confirmed",
-      },
-    ]);
-    return readSimulation(sim?.value, lockMask);
-  } catch (e) {
-    return {
-      attempted: true,
-      ok: false,
-      err: e instanceof Error ? e.message : String(e),
-      unitsConsumed: null,
-      logs: [],
-    };
+    const addresses = proofAccountAddresses(proofs);
+    const positions = [...new Set(proofs.map(p=>p.position))];
+    const pre = positions.length ? await rpcCall<{context:{slot:number};value:Array<SimAccount|null>}>("getMultipleAccounts",[positions,{encoding:"base64",commitment:"confirmed",minContextSlot:snapshotSlot}]) : undefined;
+    if(positions.length && (!pre || !Number.isSafeInteger(pre.context?.slot) || pre.context.slot < (snapshotSlot??0) || pre.value?.length !== positions.length))throw Error("Incomplete pre-simulation position snapshot · Retry.");
+    const sim = await rpcCall<{ context?:{slot:number}; value?: SimulationValue }>("simulateTransaction", [wireBase64, {
+      encoding:"base64",sigVerify:false,replaceRecentBlockhash:false,commitment:"confirmed",
+      ...(addresses.length?{minContextSlot:pre!.context.slot,accounts:{encoding:"base64",addresses}}:{}),
+    }]);
+    let proofVerified: boolean | undefined;
+    if(addresses.length&&sim?.value?.err===null){
+      proofVerified=Boolean(Number.isSafeInteger(sim.context?.slot)&&sim.context!.slot>=pre!.context.slot&&sim.value.accounts?.length===addresses.length&&verifyPositionProofs(proofs,new Map(positions.map((k,i)=>[k,pre!.value[i]])),new Map(addresses.map((k,i)=>[k,sim.value!.accounts![i]]))));
+    }
+    return readSimulation(sim?.value, lockMask, proofVerified);
+  } catch(e) {
+    return {attempted:true,ok:false,err:e instanceof Error?e.message:String(e),unitsConsumed:null,logs:[]};
   }
 }
 
@@ -872,7 +869,7 @@ export function useSwapLock(variant: Variant): SwapLockHook {
   // quote completes, rather than turning a missing shared position into a
   // user-facing setup/retry loop.
   useEffect(() => {
-    if (!quote?.setupRequired || quoteLoading || txStatus === "building" || txStatus === "signing" || txStatus === "confirming") return;
+    if (!quote?.setupRequired || quote.poolExists === false || quoteLoading || txStatus === "building" || txStatus === "signing" || txStatus === "confirming") return;
     const timer = window.setTimeout(() => {
       if (!document.hidden) setQuoteNonce(n => n + 1);
     }, 30_000);
@@ -983,6 +980,14 @@ export function useSwapLock(variant: Variant): SwapLockHook {
       const canUseV0 = !caps.supportsV1 && caps.supportsV0Single;
       const requestedFormat = canUseV0 ? "auto" : "v1";
 
+      let built!: BuildTxResult;
+      let entry!: BuiltTxEntry;
+      let selected!: BuildTxResult;
+      let simulation!: SimulationSummary;
+      let previewOnly = true;
+      let previewV1: boolean | undefined;
+      const excludeDexes: string[] = [];
+      for(let attempt=0;attempt<3;attempt++) {
       const buildRes = await fetch("/api/build-tx", {
         signal: AbortSignal.timeout(35000),
         method: "POST",
@@ -997,6 +1002,7 @@ export function useSwapLock(variant: Variant): SwapLockHook {
           slippageBps,
           tierId,
           txFormat: requestedFormat,
+          ...(excludeDexes.length ? {excludeDexes} : {}),
           ephemeral: {
             inUserPosMint: kpInUserPosMint.publicKey.toBase58(),
             outUserPosMint: kpOutUserPosMint.publicKey.toBase58(),
@@ -1004,34 +1010,41 @@ export function useSwapLock(variant: Variant): SwapLockHook {
         }),
       });
 
-      const built = (await buildRes.json()) as BuildTxResult;
+      built = (await buildRes.json()) as BuildTxResult;
       if (!buildRes.ok) built.ok = false;
-      const previewV1 = canUseV0 && built.exceedsV0Limit;
+      previewV1 = canUseV0 && built.exceedsV0Limit;
       const intent: SwapIntent = {
         payer: userPubkey, amount: atomic.toString(), inBps, outBps, slippageBps,
         inputMint: inMint, outputMint: outMint, tierId,
         format: canUseV0 && !previewV1 ? "v0" : "v1",
         positionMints: [...signerKeypairs.keys()],
       };
-      const entry = selectSwapWire(built, intent);
+      entry = selectSwapWire(built, intent);
       if (built.whirlpool !== quote.whirlpool) throw new Error("Pool changed · Refresh the quote.");
-      await verifySwapInstruction(entry, intent, built.breakdown!.minOut!, built.whirlpool, async () => {
+      const proofs = await verifySwapInstruction(entry, intent, built.breakdown!.minOut!, built.whirlpool, async () => {
         const alt = await rpcCall<{ value?: { data: [string, string] } }>("getAccountInfo", [
           STATIC_ALT_ADDRESS, { encoding: "base64", commitment: "confirmed", minContextSlot: built.snapshotSlot },
         ]);
         if (!alt.value) throw new Error("Address lookup unavailable · Retry.");
         return AddressLookupTableAccount.deserialize(decodeBase64(alt.value.data[0])).addresses.map(k => k.toBase58());
       });
-      const selected = {
+      selected = {
         ...built, format: entry.format, wireBase64: entry.wireBase64,
         txVersion: entry.format === "v1" ? 1 : 0, txBytesLength: entry.bytesLength,
         accountCount: entry.accountCount,
       };
-      const previewOnly = Boolean(preview) || !wallet || (!canUseV0 && !caps.supportsV1) || Boolean(previewV1);
+      previewOnly = Boolean(preview) || !wallet || (!canUseV0 && !caps.supportsV1) || Boolean(previewV1);
       if (currentTrade.current !== tradeKey) throw new Error("Swap changed · Retry for the current settings.");
       setLastTxResult({ ...selected, isPreviewOnly: previewOnly });
-      const simulation = await simulateWire(entry.wireBase64, (inBps ? 1 : 0) | (outBps ? 2 : 0));
+      simulation = await simulateWire(entry.wireBase64, (inBps ? 1 : 0) | (outBps ? 2 : 0), proofs, built.snapshotSlot);
       if (currentTrade.current !== tradeKey) throw new Error("Swap changed · Retry for the current settings.");
+        if(simulation.ok || !simulation.err?.includes("MaxInstructionTraceLengthExceeded") || attempt===2) break;
+        const newlyExcluded=(built.routeLabels??[]).filter(label=>!excludeDexes.includes(label));
+        if(!newlyExcluded.length||excludeDexes.length+newlyExcluded.length>6)break;
+        excludeDexes.push(...newlyExcluded);
+        // A trace-overflowing route can never execute. Requote with the same
+        // amount, wallet, lock rates and slippage, then verify the new wire.
+      }
       if (previewOnly) {
         setLastTxResult({
           ...selected, isPreviewOnly: true, simulation,

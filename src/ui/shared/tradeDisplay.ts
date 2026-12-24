@@ -70,7 +70,7 @@ export function tradeDisplay(swap: SwapLockHook) {
     if (connecting) return "Connecting…";
     if (quoteLoading) return "Quoting…";
     if (invalid) return "Check swap settings";
-    if (setupReason) return "Protocol LP unavailable · checking";
+    if (setupReason) return quote?.poolExists === false ? "Protocol pool not initialized" : "Protocol LP unavailable · checking";
     if (quoteError) return "Retry quote";
     if (!quote) return "Check amount & pair";
     if (needsWallet) return "Connect wallet";

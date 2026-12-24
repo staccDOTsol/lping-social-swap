@@ -1508,3 +1508,5 @@ body{background-image:radial-gradient(800px 560px at 20% 0%,#123544 0%,transpare
 @media(prefers-reduced-motion:reduce){.arena-shell *{animation-duration:.01ms!important;transition-duration:.01ms!important}}
 
 .arena-switch a:focus-visible,.arena-connect-btn:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+
+@media(max-width:720px){.arena-intro{padding:15px;margin:12px 0;gap:9px}.arena-intro p{font-size:13px;line-height:1.4}.arena-evidence-key{display:flex;flex-wrap:wrap;gap:6px 10px;padding:8px 0 0;font-size:10px}.arena-evidence-key .arena-eyebrow{width:100%;font-size:10px;margin:0}.arena-evidence-key div{gap:5px}}

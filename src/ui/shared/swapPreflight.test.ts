@@ -87,6 +87,9 @@ test("incomplete simulations and missing or incorrect executed lock legs fail cl
   assert.equal(readSimulation(success, 3).ok, false);
   assert.equal(readSimulation({ ...success, logs: ["Program log: lp_zap:v2:legs=11"] }, 3).ok, true);
   assert.equal(readSimulation({ ...success, logs: [] }, 1).ok, false);
+  assert.equal(readSimulation({ ...success, logs: [] }, 1, true).ok, true);
+  assert.equal(readSimulation({ ...success, logs: ["Program log: lp_zap:v2:legs=1"] }, 1, true).ok, false);
+  assert.equal(readSimulation(success, 1, false).ok, false);
   assert.equal(readSimulation({ ...success, logs: ["Program log: lp_zap:v2:legs=1"] }, 1).ok, false);
   for (const val of [undefined, {}, { unitsConsumed: 12 }, { err: null }, { err: null, unitsConsumed: 0 }]) {
     assert.equal(readSimulation(val, 0).ok, false);

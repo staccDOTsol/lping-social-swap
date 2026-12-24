@@ -397,7 +397,7 @@ async function handleQuote(url: URL, env: Env): Promise<Response> {
     setupReason: !setupRequired ? undefined : state.directOnly
       ? missing.join(" + ") + " protocol shared position unverified. No user setup or signature; checking live eligibility."
       : !wpSnap.exists
-      ? "Protocol shared pool unavailable. No user setup or signature."
+      ? "Protocol shared pool not initialized for this pair/tier. No user setup or signature. You may explicitly choose another pair/tier or set both lock rates to 0% for a swap without locking."
       : missing.join(" + ") + " protocol shared position unavailable at the current tick. No user setup or signature.",
     ok: true,
     source: "jupiter-v1",
@@ -476,6 +476,7 @@ interface BuildTxBody {
   slippageBps?: number;
   tierId?: string;
   txFormat?: "auto" | "v1" | "v0";
+  excludeDexes?: string[];
   ephemeral?: {
     vaultA?: string;
     vaultB?: string;
@@ -534,6 +535,7 @@ async function handleBuildTx(req: Request, env: Env, ctx?: ExecutionContext): Pr
   let vaultBEph: string | undefined;
   let freshInUserPosMint: string;
   let freshOutUserPosMint: string;
+  let excludeDexes: string[] = [];
   try {
     grossIn = parsePositiveAtomic(body.amount);
     inBps = parseBps(body.inBps, Number(env.DEFAULT_IN_BPS || DEFAULT_IN_LOCK_BPS), "inBps");
@@ -541,6 +543,10 @@ async function handleBuildTx(req: Request, env: Env, ctx?: ExecutionContext): Pr
     slippageBps = parseSlippageBps(body.slippageBps);
     txFormat = normalizeTxFormatStrict(body.txFormat);
     tier = resolveTierStrict(body.tierId);
+    if (body.excludeDexes !== undefined) {
+      if (!Array.isArray(body.excludeDexes) || body.excludeDexes.length > 6 || body.excludeDexes.some(v => typeof v !== "string" || !v.trim() || v.length > 64 || /[,\x00-\x1f]/.test(v))) throw new Error("Invalid route exclusions");
+      excludeDexes = [...new Set(body.excludeDexes.map(v => v.trim()))];
+    }
     if (body.ephemeral !== undefined && (body.ephemeral === null || typeof body.ephemeral !== "object" || Array.isArray(body.ephemeral))) {
       throw new Error("ephemeral must be an object");
     }
@@ -624,6 +630,7 @@ async function handleBuildTx(req: Request, env: Env, ctx?: ExecutionContext): Pr
       slippageBps,
       maxAccounts,
       onlyDirectRoutes,
+      excludeDexes,
     });
     const swapIxsResp = await fetchJupiterSwapInstructions(jupQuote, user);
     if (!swapIxsResp.swapInstruction) {

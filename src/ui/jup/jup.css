@@ -1476,3 +1476,5 @@ body {
 @media(prefers-reduced-motion:reduce){.jup-shell *{animation-duration:.01ms!important;transition-duration:.01ms!important}}
 
 .jup-cta{text-transform:none;letter-spacing:.01em}.jup-cta:hover:not(:disabled){background:#e0d5ff}.jup-context-links a:focus-visible{outline:2px solid var(--jup-lime);outline-offset:3px}.jup-nav-inner a:focus-visible,.jup-nav-inner button:focus-visible{outline:2px solid var(--jup-lime);outline-offset:2px}
+
+@media(max-width:640px){.jup-main{padding-top:15px;gap:10px}.jup-page-title p{font-size:13px;line-height:1.4;margin-top:7px}.jup-hero-strip{gap:10px}.jup-eyebrow{margin-bottom:5px}}

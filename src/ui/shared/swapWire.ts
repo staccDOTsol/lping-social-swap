@@ -1,10 +1,10 @@
 import { VersionedTransaction } from "@solana/web3.js";
 import {
   ataAddress, decodeBase64, encodeBase58, LP_ZAP_PROGRAM_ID, orderWhirlpoolMints,
-  TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID, whirlpoolPda,
+  TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID, whirlpoolPda, positionPda, lockConfigPda,
 } from "../../core/codec.ts";
 import { FLAG_IN_IS_A } from "../../core/swap-lock.ts";
-import { FLAG_TORO_AXIS, FLAG_USE_SHARED_VAULT, STATIC_ALT_ADDRESS } from "../../core/swap-lock-v2.ts";
+import { FLAG_TORO_AXIS, FLAG_USE_SHARED_VAULT, FLAG_REUSE_IN_USER_POS, FLAG_REUSE_OUT_USER_POS, RAKE_VAULT_PDA, STATIC_ALT_ADDRESS } from "../../core/swap-lock-v2.ts";
 import { VERIFIED_12NQ_TIERS } from "../../core/tokens.ts";
 import { parseSwapAndLockIxData } from "../../worker/solana.ts";
 import type { BuiltTxEntry } from "./useSwapLock.ts";
@@ -21,6 +21,8 @@ export type SwapIntent = {
   format: "v1" | "v0";
   positionMints: readonly string[];
 };
+
+export type ProofPosition = { position: string; ata: string; owner: string; pool: string; mint?: string; lock?: string; tickLower?: number; tickUpper?: number; fresh: boolean };
 
 type Instruction = { programIdIndex: number; accountKeyIndexes: number[]; data: Uint8Array };
 
@@ -91,6 +93,7 @@ export async function verifySwapInstruction(
       !matchesAta(zap.userAtaOutIdx, intent.outputMint)) {
     throw new Error("Swap instruction changed · Refresh and retry.");
   }
+  const proofs: ProofPosition[] = [];
   if (intent.inBps || intent.outBps) {
     const tier = VERIFIED_12NQ_TIERS.find(t => t.id === intent.tierId);
     const { mintA, mintB, xIsA } = orderWhirlpoolMints(intent.inputMint, intent.outputMint);
@@ -100,5 +103,25 @@ export async function verifySwapInstruction(
         pool !== whirlpoolPda(tier.config, mintA, mintB, tier.feeTierIndex)) {
       throw new Error("LP destination changed · Refresh and retry.");
     }
+    // The verified Tag 3 wire ends with one 26-byte position descriptor per
+    // requested leg. Bind post-simulation proofs to the actual wire, never
+    // to untrusted response metadata. Reject substituted wallet/rake NFTs.
+    const sides = [{ bps: intent.inBps, reuse: Boolean(zap.flags & FLAG_REUSE_IN_USER_POS) },
+      { bps: intent.outBps, reuse: Boolean(zap.flags & FLAG_REUSE_OUT_USER_POS) }].filter(x => x.bps > 0);
+    const start = ix.data.length - sides.length * 26;
+    if (start < 17 || key(ix.data[start - 17 + 14]) !== RAKE_VAULT_PDA) throw new Error("Unexpected shared rake authority");
+    const view = new DataView(ix.data.buffer, ix.data.byteOffset, ix.data.byteLength);
+    for (const [i, side] of sides.entries()) {
+      const o = start + i * 26;
+      const mint = key(ix.data[o + 18]), position = key(ix.data[o + 19]), ata = key(ix.data[o + 20]), lock = key(ix.data[o + 21]);
+      const rakePosition = key(ix.data[o + 24]), rakeAta = key(ix.data[o + 25]);
+      if (!mint || !position || !ata || !lock || !rakePosition || !rakeAta ||
+          position !== positionPda(mint) || ata !== ataAddress(intent.payer, mint, TOKEN_2022_PROGRAM_ID) || lock !== lockConfigPda(position) ||
+          (!side.reuse && !intent.positionMints.includes(mint))) throw new Error("LP position accounts changed · Refresh and retry.");
+      proofs.push({ position, ata, lock, mint, owner: intent.payer, pool, fresh: !side.reuse,
+        tickLower: view.getInt32(o,true), tickUpper: view.getInt32(o+4,true) },
+      { position: rakePosition, ata: rakeAta, owner: RAKE_VAULT_PDA, pool, fresh: false });
+    }
   }
+  return proofs;
 }

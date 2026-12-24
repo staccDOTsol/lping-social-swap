@@ -1,9 +1,9 @@
-import { decodeBase64, encodeBase58, LP_ZAP_PROGRAM_ID } from "../../core/codec.ts";
+import { decodeBase64, encodeBase58, LP_ZAP_PROGRAM_ID, ORCA_WHIRLPOOL_PROGRAM_ID, TOKEN_2022_PROGRAM_ID, positionPda, ataAddress } from "../../core/codec.ts";
 import { calcLockSplit } from "../../core/swap-lock.ts";
 import { V0_MAX_TX_BYTES, V0_VERSION_PREFIX } from "../../core/txv0.ts";
 import { V1_MAX_TX_BYTES, V1_VERSION_PREFIX } from "../../core/txv1.ts";
 import type { BuildTxResult, BuiltTxEntry, SimulationSummary } from "./useSwapLock.ts";
-import type { SwapIntent } from "./swapWire.ts";
+import type { SwapIntent, ProofPosition } from "./swapWire.ts";
 
 // Older Workers returned setup transactions alongside a swap compiled with
 // placeholder rake accounts. Neither the setup nor the swap is safe to present.
@@ -78,14 +78,44 @@ export function selectSwapWire(built: BuildTxResult, intent: SwapIntent): BuiltT
   return entry;
 }
 
+export interface SimAccount { owner: string; data: [string,string]; lamports: number }
+const POSITION_DISC = [170,188,143,228,122,64,247,208];
+const bytes = (a: SimAccount | null | undefined) => a && Array.isArray(a.data) ? decodeBase64(a.data[0]) : null;
+const nle = (d: Uint8Array, start: number, size: number) => d.subarray(start,start+size).reduceRight((n,b)=>(n<<8n)|BigInt(b),0n);
+function positionLiquidity(a:SimAccount|null|undefined, p:ProofPosition): { liquidity:bigint;mint:string } | null {
+  const d=bytes(a);
+  if (!d || a?.owner !== ORCA_WHIRLPOOL_PROGRAM_ID || d.length !== 216 || !POSITION_DISC.every((x,i)=>d[i]===x) || encodeBase58(d.subarray(8,40)) !== p.pool) return null;
+  const mint=encodeBase58(d.subarray(40,72));
+  const v=new DataView(d.buffer,d.byteOffset,d.byteLength);
+  if(positionPda(mint)!==p.position || (p.mint && p.mint!==mint) || (p.tickLower!==undefined&&v.getInt32(88,true)!==p.tickLower) || (p.tickUpper!==undefined&&v.getInt32(92,true)!==p.tickUpper)) return null;
+  return {liquidity:nle(d,72,16),mint};
+}
+export function proofAccountAddresses(proofs:readonly ProofPosition[]):string[]{return [...new Set(proofs.flatMap(p=>[p.position,p.ata,...(p.lock?[p.lock]:[])]))]}
+// RPC logs can be truncated despite a successful transaction. Verify actual
+// simulated post-state for every encoded user and protocol position instead.
+// All positions must increase liquidity; a cold user NFT must be newly created,
+// permanently frozen, controlled by the requested wallet, and in the exact pool.
+export function verifyPositionProofs(proofs:readonly ProofPosition[],before:Map<string,SimAccount|null>,after:Map<string,SimAccount|null>):boolean {
+  if(!proofs.length)return false;
+  return proofs.every(p=>{
+    const pre=before.get(p.position),post=positionLiquidity(after.get(p.position),p),prev=positionLiquidity(pre,p);
+    if(!before.has(p.position)||!post||(p.fresh?pre!==null:!prev)||post.liquidity<=(prev?.liquidity??0n))return false;
+    const a=after.get(p.ata),d=bytes(a);
+    if(!d||d.length<165||a?.owner!==TOKEN_2022_PROGRAM_ID||d[108]!==2||nle(d,64,8)!==1n||encodeBase58(d.subarray(0,32))!==post.mint||encodeBase58(d.subarray(32,64))!==p.owner||p.ata!==ataAddress(p.owner,post.mint,TOKEN_2022_PROGRAM_ID))return false;
+    if(p.lock){const lock=after.get(p.lock);if(!lock||lock.owner!==ORCA_WHIRLPOOL_PROGRAM_ID||!bytes(lock)?.length)return false;}
+    return true;
+  });
+}
+
 export interface SimulationValue {
   err?: unknown;
   unitsConsumed?: number;
   fee?: number;
   logs?: string[];
+  accounts?: Array<SimAccount|null>;
 }
 
-export function readSimulation(val: SimulationValue | undefined, lockMask: number): SimulationSummary {
+export function readSimulation(val: SimulationValue | undefined, lockMask: number, proofVerified?: boolean): SimulationSummary {
   const logs = Array.isArray(val?.logs) ? val.logs : [];
   const units = val?.unitsConsumed;
   const unitsConsumed = typeof units === "number" && Number.isSafeInteger(units) && units > 0 ? units : null;
@@ -99,7 +129,8 @@ export function readSimulation(val: SimulationValue | undefined, lockMask: numbe
   } else {
     // A nominally successful swap can still round a requested lock down to zero.
     const masks = logs.map(line => /^Program log: lp_zap:v2:legs=(\d+)$/.exec(line)).filter(Boolean);
-    if (masks.length !== 1 || Number(masks[0]![1]) !== (lockMask ? lockMask | 8 : 0)) {
+    const correctMask = masks.length === 1 && Number(masks[0]![1]) === (lockMask ? lockMask | 8 : 0);
+    if (proofVerified === false || (!correctMask && !(masks.length === 0 && lockMask > 0 && proofVerified === true))) {
       err = "Requested LP lock not verified · Refresh and retry.";
     }
   }
