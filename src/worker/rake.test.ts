@@ -222,14 +222,14 @@ test("build endpoint withholds missing B, adopts a later replacement, and reject
       return Response.json({ result: reply(keys === owner ? items : []) });
     }
     assert.equal(method, "getMultipleAccounts");
-    if (keys.length === 7 && keys[0] === F.whirlpool) {
+    if (keys.length === 9 && keys[0] === F.whirlpool) {
       const a = position(F.rakeA.posMint, -28160, 443520);
       if (wrongPool) a[8] ^= 1;
       const b = token(F.rakeB.posMint);
       if (brokenAta) b[108] = 1;
       return Response.json({result:reply([pool(-28459), mint(9), mint(6),
         item(F.rakeA.posMint).account, account(a),
-        account(b, TOKEN_2022_PROGRAM_ID), account(position(F.rakeB.posMint, -443520, -28416))])});
+        account(b, TOKEN_2022_PROGRAM_ID), account(position(F.rakeB.posMint, -443520, -28416)), null, null])});
     }
     const values = keys[0] !== F.whirlpool
       ? keys.map((k: string) => positions.get(k))
@@ -294,11 +294,15 @@ test("build endpoint withholds missing B, adopts a later replacement, and reject
   assert.equal(partial.rakePositionsReady.in, false);
   assert.match(partial.setupReason, /unverified/);
   assert.ok(!partial.setupPlan && !partial.wireBase64);
-  brokenAta = true;
-  assert.equal((await quote()).status, 503);
-  brokenAta = false;
-  wrongPool = true;
-  assert.equal((await quote()).status, 503);
+  for (const invalid of ["ata", "pool"]) {
+    brokenAta = invalid === "ata";
+    wrongPool = invalid === "pool";
+    const bad = await (await quote()).json();
+    assert.equal(bad.rakePositionsReady.in, false);
+    assert.equal(bad.setupRequired, true);
+    assert.equal(bad.sharedSetupRentLamports, null);
+    assert.ok(!bad.setupPlan && !bad.wireBase64);
+  }
 });
 
 test("quote reader bounds lag retries, enforces the slot floor and refuses other methods", async t => {

@@ -835,10 +835,18 @@ export function useSwapLock(variant: Variant): SwapLockHook {
           tierId,
         });
         if (quoteUser) qs.set("user", quoteUser);
-        const res = await fetch(`/api/quote?${qs.toString()}`, {
+        const quoteRequest = () => fetch(`/api/quote?${qs.toString()}`, {
           signal: AbortSignal.any([controller.signal, AbortSignal.timeout(25000)]),
           cache: "no-store",
         });
+        let res = await quoteRequest();
+        // A fresh confirmed read, not stale state, on transient upstream failure.
+        // Do not retry rate limits or payment requirements; never alter the request.
+        for (let attempt = 0; attempt < 2 && [502, 503, 504].includes(res.status); attempt++) {
+          await new Promise(resolve => setTimeout(resolve, 350 * (attempt + 1)));
+          if (controller.signal.aborted) return;
+          res = await quoteRequest();
+        }
         const data = (await res.json()) as QuoteResult & { error?: string };
         if (controller.signal.aborted) return;
         if (!res.ok || !data.ok) {

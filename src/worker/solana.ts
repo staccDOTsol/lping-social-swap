@@ -175,6 +175,7 @@ export async function rpcRequest<T>(
   opts?: {
     extraHeadersByUrl?: (url: string) => Record<string, string>;
     onPaymentRequired?: (url: string) => void;
+    validateResult?: (value: unknown) => boolean;
   },
 ): Promise<T> {
   const candidates = typeof rpcUrls === "string" ? [rpcUrls] : rpcUrls;
@@ -228,6 +229,7 @@ export async function rpcRequest<T>(
         }
         throw err;
       }
+      if (opts?.validateResult && !opts.validateResult(data.result)) throw new Error(`Incomplete RPC ${method} result`);
       return data.result as T;
     } catch (e) {
       lastErr = e instanceof Error ? e : new Error(String(e));
@@ -769,7 +771,13 @@ function toVaultPosMeta(p: FrozenOrcaPos, tickSpacing: number): VaultPosMeta {
 export async function confirmedAccounts(rpcUrls: readonly string[], addresses: string[], minContextSlot?: number) {
   const res = await rpcRequest<{ context: {slot: number}; value: Array<RpcAccountInfo | null> }>(
     rpcUrls, "getMultipleAccounts",
-    [addresses, { encoding: "base64", commitment: "confirmed", minContextSlot }], 6000,
+    [addresses, { encoding: "base64", commitment: "confirmed", minContextSlot }], 6000, {
+      validateResult: (value) => {
+        const x = value as {context?: {slot?: number}; value?: unknown[]};
+        return Number.isSafeInteger(x?.context?.slot) && x!.context!.slot! >= (minContextSlot ?? 0)
+          && Array.isArray(x.value) && x.value.length === addresses.length;
+      },
+    },
   );
   if (!Number.isSafeInteger(res?.context?.slot) || res.context.slot < (minContextSlot ?? 0) ||
       !Array.isArray(res.value) || res.value.length !== addresses.length) {
