@@ -25,14 +25,14 @@ function mount(App: ComponentType, title: string, variant: "jup" | "vault" | "ar
 // Compile-time branch on VITE_VARIANT so Rollup tree-shakes unused variant JS + CSS completely.
 if (import.meta.env.VITE_VARIANT === "vault") {
   void import("./ui/vault/VaultApp.tsx").then((m) =>
-    mount(m.default, "vault.lping.fun — 1-Tap Savings Swap", "vault"),
+    mount(m.default, "LPing Vault — Savings ledger", "vault"),
   );
 } else if (import.meta.env.VITE_VARIANT === "arena") {
   void import("./ui/arena/ArenaApp.tsx").then((m) =>
-    mount(m.default, "LPING Arena — Swap & Lock on Orca", "arena"),
+    mount(m.default, "LPing Arena — On-chain evidence", "arena"),
   );
 } else {
   void import("./ui/jup/JupApp.tsx").then((m) =>
-    mount(m.default, "lping.jup — Swap & Lock Forever on Orca", "jup"),
+    mount(m.default, "LPing Exchange — Swap now, save a slice", "jup"),
   );
 }

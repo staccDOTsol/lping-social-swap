@@ -172,18 +172,18 @@ export default function ArenaApp() {
             <span className="arena-brand-dot" />
           </span>
           <span>
-            LPING <span className="arena-brand-sub">Arena</span>
+            LPING <span className="arena-brand-sub">/ Arena</span>
           </span>
         </a>
 
-        <nav className="arena-switch" aria-label="Interface variations">
-          <a href="https://jup.lping.fun">JUP</a>
-          <a href="https://vault.lping.fun">VAULT</a>
+        <nav className="arena-switch" aria-label="LPing products">
+          <a href="https://jup.lping.fun">Exchange</a>
+          <a href="https://vault.lping.fun">Vault</a>
           <a href="https://arena.lping.fun" className="active">
-            ARENA
+            Arena
           </a>
-          <a href="https://wallet.lping.fun">WALLET</a>
-          <a href="https://lping.fun">LPING</a>
+          <a href="https://wallet.lping.fun">Wallet</a>
+          <a href="https://lping.fun">Home</a>
         </nav>
 
         <div className="arena-top-right">
@@ -209,6 +209,10 @@ export default function ArenaApp() {
         </div>
       </header>
 
+      <section className="arena-intro" aria-label="Evidence workspace">
+        <div><span className="arena-eyebrow">03 / ARENA · PUBLIC EVIDENCE</span><h1>Follow the liquidity.</h1><p>Inspect the actual lock feed, pool coverage, wallet attribution and program proofs before making a trade.</p></div>
+        <div className="arena-evidence-key"><span className="arena-eyebrow">EVIDENCE LEGEND</span><div><i /> Recorded on-chain activity</div><div><i /> House vs unattributed wallets</div><div><i /> Unavailable data stays unavailable</div></div>
+      </section>
       {/* KPI Strip */}
       <section className="arena-kpis tnum" aria-label="Protocol metrics">
         <div className="arena-kpi">
@@ -240,7 +244,7 @@ export default function ArenaApp() {
         {/* Left — Swap & Lock */}
         <section className="arena-card" aria-label="Swap and Lock">
           <div className="arena-card-head">
-            <span className="arena-card-title">Swap &amp; Lock</span>
+            <span className="arena-card-title">Inspect &amp; execute a swap</span>
             <span className="arena-route-pill tnum">
               {quoteLoading ? "Quoting…" : routeLabel ? `Jupiter · ${routeLabel}` : "Jupiter"}
             </span>
@@ -688,7 +692,7 @@ export default function ArenaApp() {
           {/* Program Proof Card */}
           <section className="arena-card" aria-label="Program proofs">
             <div className="arena-card-head">
-              <span className="arena-card-title">Program Proof</span>
+              <span className="arena-card-title">Verify program accounts</span>
               <span className="arena-route-pill">Solana Mainnet</span>
             </div>
             <div className="arena-proof-body">

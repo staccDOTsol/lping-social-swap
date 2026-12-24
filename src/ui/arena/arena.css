@@ -1501,3 +1501,10 @@ button {
     font-size: 12px;
   }
 }
+/* Arena: an evidence desk, oriented around chain attribution and proof. */
+:root{--bg:#0c1b25;--surface:#102632;--surface-well:#173341;--surface-hover:#1c3a4b;--line:rgba(143,209,222,.17);--line-hi:rgba(143,209,222,.32);--text:#edfaff;--text-sec:#b5c9d2;--text-mute:#91adb9;--accent:#7fdbeb;--accent-hi:#c3f5ff;--accent-ink:#0b1d26;--accent-soft:rgba(127,219,235,.12);--accent-line:rgba(127,219,235,.36)}
+body{background-image:radial-gradient(800px 560px at 20% 0%,#123544 0%,transparent 75%)}.arena-brand-mark{border-color:var(--accent-line);background:#153c4b}.arena-brand-dot{background:var(--accent);box-shadow:none;animation:none}.arena-intro{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,300px);gap:24px;align-items:end;margin:26px 0 18px;padding:28px;border:1px solid var(--line-hi);background:linear-gradient(120deg,#143241,#102632);border-radius:14px}.arena-eyebrow{display:block;font:600 11px var(--font-mono);letter-spacing:.12em;color:var(--accent);margin-bottom:8px}.arena-intro h1{font-size:clamp(29px,4vw,47px);line-height:1.1;letter-spacing:-.04em;margin:0 0 10px}.arena-intro p{color:var(--text-sec);font-size:14px;max-width:58ch;margin:0;line-height:1.6}.arena-evidence-key{padding:15px;border-left:1px solid var(--line-hi);font:12px var(--font-mono);color:var(--text-sec);display:grid;gap:9px}.arena-evidence-key div{display:flex;align-items:center;gap:8px}.arena-evidence-key i{width:7px;height:7px;border:1px solid var(--accent);display:block}.arena-kpis{gap:8px}.arena-card{border-radius:12px;box-shadow:none}.arena-kpi{border-radius:10px}
+@media(max-width:720px){.arena-intro{grid-template-columns:1fr;padding:18px;margin:15px 0;gap:15px}.arena-evidence-key{border-left:none;border-top:1px solid var(--line-hi);padding:12px 0 0}.arena-intro h1{font-size:30px}}
+@media(prefers-reduced-motion:reduce){.arena-shell *{animation-duration:.01ms!important;transition-duration:.01ms!important}}
+
+.arena-switch a:focus-visible,.arena-connect-btn:focus-visible{outline:2px solid var(--accent);outline-offset:3px}

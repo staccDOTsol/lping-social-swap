@@ -128,7 +128,8 @@ export default function VaultApp() {
   const recentLocks = available ? hub.recentLocks : [];
   const totalLocksCount = hub.totalLocks;
 
-  const myRow = wallet && available ? hub.leaderboard.find((r) => r.wallet === wallet) : undefined;
+  const viewedWallet = wallet ?? (swap.previewWallet && swap.previewWallet !== "Invalid" ? swap.previewWallet : null);
+  const myRow = viewedWallet && available ? hub.leaderboard.find((r) => r.wallet === viewedWallet) : undefined;
   const myLockedUsd = toNum(myRow?.usdLocked);
 
   // Rank ladder computation from real verified USD locked
@@ -212,24 +213,24 @@ export default function VaultApp() {
         <header className="vault-topbar">
           <a href="/" className="vault-brand" aria-label="vault.lping.fun home">
             <span className="vault-brand-dot" />
-            <span>vault</span>
+            <span>lping <small>/ Vault</small></span>
           </a>
 
-          <nav className="vault-nav-switch" aria-label="Switch variation">
+          <nav className="vault-nav-switch" aria-label="LPing products">
             <a className="vault-nav-pill" href="https://jup.lping.fun">
-              JUP
+              Exchange
             </a>
             <span className="vault-nav-pill is-active" aria-current="page">
-              VAULT
+              Vault
             </span>
             <a className="vault-nav-pill" href="https://arena.lping.fun">
-              ARENA
+              Arena
             </a>
             <a className="vault-nav-pill" href="https://wallet.lping.fun">
-              WALLET
+              Wallet
             </a>
             <a className="vault-nav-pill" href="https://lping.fun">
-              LPING
+              Home
             </a>
           </nav>
 
@@ -258,6 +259,10 @@ export default function VaultApp() {
         </header>
 
         {/* ─────────── Hero Metric ─────────── */}
+        <section className="vault-intro" aria-label="Savings ledger">
+          <div><span className="vault-eyebrow">02 / VAULT</span><h1>Keep a little. Every trade.</h1><p>Your savings ledger, not a promise of returns. Choose a rate and inspect what your wallet has actually recorded.</p></div>
+          <div className="vault-personal"><span className="vault-eyebrow">{viewedWallet ? "YOUR RECORDED LOCKS" : "YOUR WALLET"}</span><strong>{myRow ? fmtUsd(myLockedUsd) : "—"}</strong><span>{!viewedWallet ? "Connect a wallet to inspect its recorded activity" : !available ? "Recorded activity unavailable" : !myRow ? "No matching wallet in this recorded feed" : `${shortAddr(viewedWallet)} · recorded value`}</span></div>
+        </section>
         <section className="vault-hero" aria-label="Total locked forever">
           <div className="vault-hero-metric-row">
             <span
@@ -266,7 +271,7 @@ export default function VaultApp() {
             >
               {available ? "~" + fmtUsd(totalLockedUsd) : "—"}
             </span>
-            <span className="vault-hero-locked-tag">{available ? "RECORDED LOCKS" : "FEED UNAVAILABLE"}</span>
+            <span className="vault-hero-locked-tag">{available ? "ALL RECORDED LOCKS" : "FEED UNAVAILABLE"}</span>
             {available && uptake && (
               <span className="vault-hero-vaults-pill">
                 {totalLocksCount} total · {uptake.houseLocks} house
@@ -299,8 +304,9 @@ export default function VaultApp() {
           <section
             className={`vault-card vault-swap-card${celebrateTick > 0 ? " is-celebrate" : ""}`}
             key={`card-${celebrateTick}`}
-            aria-label="1-Tap Swap and Save"
+            aria-label="Choose an amount and savings rate"
           >
+            <div className="vault-plan-header"><span className="vault-eyebrow">SET YOUR SAVINGS RATE</span><h2>Make a new lock</h2><p>Only the selected portion is locked. The remainder stays available in your wallet.</p></div>
             {/* 4 Chunky 1-Tap Preset Chips */}
             <div className="vault-presets" role="group" aria-label="Quick amount presets">
               {presets.map((p) => {
@@ -625,7 +631,7 @@ export default function VaultApp() {
             {/* Rank Ladder Strip */}
             <section className="vault-card vault-rank-card" aria-label="Savings rank ladder">
               <div className="vault-card-head">
-                <h2 className="vault-card-title">Rank Ladder</h2>
+                <h2 className="vault-card-title">Recorded milestones</h2>
                 <span className="vault-card-badge">
                   {swap.previewWallet ? "Read only" : !wallet ? "Connect for rank" : !available ? "Rank unavailable" : !myRow ? "Unranked" : rankInfo.currentIdx >= 0
                     ? `${RANK_LADDER[rankInfo.currentIdx].name} · ${fmtUsd(myLockedUsd)}`

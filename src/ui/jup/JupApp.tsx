@@ -177,31 +177,31 @@ export default function JupApp() {
           <a className="jup-brand" href="/">
             <span className="jup-brand-mark" aria-hidden="true">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
-                <circle cx="12" cy="12" r="8.5" stroke="#c7f284" strokeWidth="2.2" strokeDasharray="34 20" />
-                <ellipse cx="12" cy="12" rx="10.5" ry="4.2" transform="rotate(-24 12 12)" stroke="#22d3ee" strokeWidth="1.9" />
-                <circle cx="12" cy="12" r="2.6" fill="#c7f284" />
+                <circle cx="12" cy="12" r="8.5" stroke="#bda8ff" strokeWidth="2.2" strokeDasharray="34 20" />
+                <ellipse cx="12" cy="12" rx="10.5" ry="4.2" transform="rotate(-24 12 12)" stroke="#a6e2f5" strokeWidth="1.9" />
+                <circle cx="12" cy="12" r="2.6" fill="#bda8ff" />
               </svg>
             </span>
             <span>
-              lping<span className="jup-brand-sub">.jup</span>
+              lping<span className="jup-brand-sub"> / Exchange</span>
             </span>
           </a>
 
-          <nav className="jup-switcher" aria-label="Variations">
+          <nav className="jup-switcher" aria-label="LPing products">
             <a className="jup-switch-pill is-active" href="https://jup.lping.fun">
-              JUP
+              Exchange
             </a>
             <a className="jup-switch-pill" href="https://vault.lping.fun">
-              VAULT
+              Vault
             </a>
             <a className="jup-switch-pill" href="https://arena.lping.fun">
-              ARENA
+              Arena
             </a>
             <a className="jup-switch-pill" href="https://wallet.lping.fun">
-              WALLET
+              Wallet
             </a>
             <a className="jup-switch-pill" href="https://lping.fun">
-              LPING
+              Home
             </a>
           </nav>
 
@@ -240,9 +240,11 @@ export default function JupApp() {
       {/* ── Main Centered Lander ── */}
       <main className="jup-main">
         <div className="jup-hero-strip">
-          <h1 className="jup-hero-title">
-            <span>Swap &amp; Lock</span>
-          </h1>
+          <div className="jup-page-title">
+            <span className="jup-eyebrow">01 / EXCHANGE</span>
+            <h1 className="jup-hero-title">Swap now. Save a slice.</h1>
+            <p>Route your trade through Jupiter and choose how much of either leg becomes permanent liquidity.</p>
+          </div>
           <div className="jup-hero-stats">
             <span className="jup-stat-chip">
               <span>RECORDED</span>
@@ -649,6 +651,20 @@ export default function JupApp() {
             </div>
           )}
         </section>
+
+        <aside className="jup-context" aria-label="Your trade and lock summary">
+          <span className="jup-eyebrow">YOUR TRADE</span>
+          <h2>Know what stays in your wallet.</h2>
+          <dl className="jup-context-list">
+            <div><dt>Input savings rate</dt><dd>{fmtBpsPct(inBps)}</dd></div>
+            <div><dt>Output savings rate</dt><dd>{fmtBpsPct(outBps)}</dd></div>
+            <div><dt>Quoted lock value</dt><dd>{trade.lockUsd == null ? "—" : fmtUsd(trade.lockUsd)}</dd></div>
+            <div><dt>Route</dt><dd>{quote ? routeChip : "Awaiting quote"}</dd></div>
+            <div><dt>Shared LP</dt><dd>{bothZero ? "Not used" : !quote ? "Awaiting quote" : quote.setupRequired ? "Checking eligibility" : "Verified for quote"}</dd></div>
+          </dl>
+          <div className="jup-context-note"><strong>Permanent means permanent.</strong><p>90% of the lock goes to your wallet-owned LP, 10% to the protocol-owned LP. The locked principal is not withdrawable; token value and trading fees can vary.</p></div>
+          <div className="jup-context-links"><a href="https://vault.lping.fun">Savings ledger <span>↗</span></a><a href="https://arena.lping.fun">Inspect on-chain evidence <span>↗</span></a></div>
+        </aside>
 
         {/* ── Below the Fold Tabs ── */}
         <section className="jup-board" aria-label="Activity and tiers">
