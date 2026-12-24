@@ -478,6 +478,7 @@ interface BuildTxBody {
   tierId?: string;
   txFormat?: "auto" | "v1" | "v0";
   excludeDexes?: string[];
+  compactPositionMetadata?: boolean;
   ephemeral?: {
     vaultA?: string;
     vaultB?: string;
@@ -544,6 +545,7 @@ async function handleBuildTx(req: Request, env: Env, ctx?: ExecutionContext): Pr
     slippageBps = parseSlippageBps(body.slippageBps);
     txFormat = normalizeTxFormatStrict(body.txFormat);
     tier = resolveTierStrict(body.tierId);
+    if (body.compactPositionMetadata !== undefined && typeof body.compactPositionMetadata !== "boolean") throw new Error("Invalid compact position option");
     if (body.excludeDexes !== undefined) {
       if (!Array.isArray(body.excludeDexes) || body.excludeDexes.length > 6 || body.excludeDexes.some(v => typeof v !== "string" || !v.trim() || v.length > 64 || /[,\x00-\x1f]/.test(v))) throw new Error("Invalid route exclusions");
       excludeDexes = [...new Set(body.excludeDexes.map(v => v.trim()))];
@@ -678,7 +680,7 @@ async function handleBuildTx(req: Request, env: Env, ctx?: ExecutionContext): Pr
 
     // Opt-in FLAG_SKIP_POS_METADATA (0x80) ONLY when cold-wallet setup >= 3 ixs and BOTH legs open fresh user NFTs.
     const skipPosMetadata = Boolean(
-      setupIxs.length >= 3 && inBps > 0 && outBps > 0 && !userInPos && !userOutPos,
+      (setupIxs.length >= 3 || body.compactPositionMetadata === true) && inBps > 0 && outBps > 0 && !userInPos && !userOutPos,
     );
 
     const builtV2 = buildSwapAndLockV2Instruction({
@@ -849,6 +851,7 @@ async function handleBuildTx(req: Request, env: Env, ctx?: ExecutionContext): Pr
     recentBlockhash,
     lastValidBlockHeight,
     routeLabels,
+    compactPositionMetadata: result.skipPosMetadata,
     setupCount: result.setupCount,
     hasCleanup: result.hasCleanup,
     requiredEphemeralSigners: result.builtV2.requiredEphemeralSigners,
@@ -884,7 +887,7 @@ async function handleBuildTx(req: Request, env: Env, ctx?: ExecutionContext): Pr
       rakeSharePct: 10,
       lockType: "permanent",
       userCustody: result.skipPosMetadata
-        ? "wallet-owned Orca Token-2022 NFT (cold-wallet compact 0x80)"
+        ? "wallet-owned Orca Token-2022 NFT (compact; no decorative NFT metadata)"
         : "wallet-owned Orca Token-2022 NFT (with_token_metadata=true)",
       slippageBps,
       estimatedRentLamports: estimatedRentLamports.toString(),

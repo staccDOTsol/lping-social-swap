@@ -221,6 +221,7 @@ export interface BuildTxResult {
   poolExists: boolean;
   rakePositionsReady?: { in: boolean; out: boolean };
   reusedPositions?: { in: string | null; out: string | null };
+  compactPositionMetadata?: boolean;
   legsMask?: number;
   whirlpool: string;
   rakeVault?: string;
@@ -995,7 +996,8 @@ export function useSwapLock(variant: Variant): SwapLockHook {
       let previewOnly = true;
       let previewV1: boolean | undefined;
       const excludeDexes: string[] = [];
-      for(let attempt=0;attempt<3;attempt++) {
+      let compactPositionMetadata = false;
+      for(let attempt=0;attempt<4;attempt++) {
       const buildRes = await fetch("/api/build-tx", {
         signal: AbortSignal.timeout(35000),
         method: "POST",
@@ -1011,6 +1013,7 @@ export function useSwapLock(variant: Variant): SwapLockHook {
           tierId,
           txFormat: requestedFormat,
           ...(excludeDexes.length ? {excludeDexes} : {}),
+          ...(compactPositionMetadata ? {compactPositionMetadata: true} : {}),
           ephemeral: {
             inUserPosMint: kpInUserPosMint.publicKey.toBase58(),
             outUserPosMint: kpOutUserPosMint.publicKey.toBase58(),
@@ -1020,6 +1023,7 @@ export function useSwapLock(variant: Variant): SwapLockHook {
 
       built = (await buildRes.json()) as BuildTxResult;
       if (!buildRes.ok) built.ok = false;
+      if (!built.ok && attempt > 0 && simulation?.err?.includes("MaxInstructionTraceLengthExceeded")) throw new Error("Requested atomic swap and both locks exceed Solana’s instruction trace limit. No eligible alternative route. Nothing signed.");
       previewV1 = canUseV0 && built.exceedsV0Limit;
       const intent: SwapIntent = {
         payer: userPubkey, amount: atomic.toString(), inBps, outBps, slippageBps,
@@ -1038,6 +1042,7 @@ export function useSwapLock(variant: Variant): SwapLockHook {
       });
       selected = {
         ...built, format: entry.format, wireBase64: entry.wireBase64,
+        ...(built.compactPositionMetadata ? {walletSupportNote: "Compact wallet-owned Orca position NFTs; decorative NFT metadata omitted. Locks unchanged."} : {}),
         txVersion: entry.format === "v1" ? 1 : 0, txBytesLength: entry.bytesLength,
         accountCount: entry.accountCount,
       };
@@ -1046,7 +1051,11 @@ export function useSwapLock(variant: Variant): SwapLockHook {
       setLastTxResult({ ...selected, isPreviewOnly: previewOnly });
       simulation = await simulateWire(entry.wireBase64, (inBps ? 1 : 0) | (outBps ? 2 : 0), proofs, built.snapshotSlot);
       if (currentTrade.current !== tradeKey) throw new Error("Swap changed · Retry for the current settings.");
-        if(simulation.ok || !simulation.err?.includes("MaxInstructionTraceLengthExceeded") || attempt===2) break;
+        if(simulation.ok || !simulation.err?.includes("MaxInstructionTraceLengthExceeded") || attempt===3) break;
+        if (!compactPositionMetadata && !built.compactPositionMetadata && inBps > 0 && outBps > 0 && !built.reusedPositions?.in && !built.reusedPositions?.out) {
+          compactPositionMetadata = true;
+          continue; // same exact swap and two locks; compact wallet-owned NFT display metadata only
+        }
         const newlyExcluded=(built.routeLabels??[]).filter(label=>!excludeDexes.includes(label));
         if(!newlyExcluded.length||excludeDexes.length+newlyExcluded.length>6)break;
         excludeDexes.push(...newlyExcluded);
@@ -1056,11 +1065,11 @@ export function useSwapLock(variant: Variant): SwapLockHook {
       if (previewOnly) {
         setLastTxResult({
           ...selected, isPreviewOnly: true, simulation,
-          walletSupportNote: preview?.wallet ? `Read-only preview · ${shortAddr(userPubkey)}` : !wallet
+          walletSupportNote: (built.compactPositionMetadata ? "Compact position NFTs (no decorative metadata); locks unchanged. " : "") + (preview?.wallet ? `Read-only preview · ${shortAddr(userPubkey)}` : !wallet
             ? `Read-only preview · sample wallet ${shortAddr(userPubkey)}`
             : previewV1
               ? `Preview only · v0 needs ${built.v0BytesLength} B / 1,232 B. Use a v1 wallet.`
-              : `Preview only · ${walletName ?? "Wallet"} cannot sign this transaction.`,
+              : `Preview only · ${walletName ?? "Wallet"} cannot sign this transaction.`),
         });
         setTxStatus("previewed");
         return;
