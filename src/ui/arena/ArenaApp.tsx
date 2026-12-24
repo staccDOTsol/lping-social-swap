@@ -458,7 +458,8 @@ export default function ArenaApp() {
                 Slip {slippageBps / 100}%
               </button>
               {trade.minOut && <strong>Min {trade.minOut} {outToken.symbol}</strong>}
-              <span>LP rent ~{trade.rentSol} SOL</span>
+              <span>{trade.rentLabel} ~{trade.rentSol} SOL</span>
+                {trade.sharedSetupRentSol != null && <span>One-time shared setup {trade.sharedSetupRentSol} · not a swap fee</span>}
               <span>{trade.feeSol == null ? "Fee at simulation" : `Fee ${trade.feeSol} SOL`}</span>
               {!allZero && (
                 <>

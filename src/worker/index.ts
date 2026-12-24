@@ -286,6 +286,8 @@ function estimateTxBytes(inBps: number, outBps: number, poolExists: boolean, rou
 async function handleQuote(url: URL, env: Env): Promise<Response> {
   const inputMint = (url.searchParams.get("inputMint") ?? "").trim();
   const outputMint = (url.searchParams.get("outputMint") ?? "").trim();
+  const quoteUser = (url.searchParams.get("user") ?? "").trim() || null;
+  if (quoteUser && !isValidPubkey(quoteUser)) return errResp("user must be a valid Solana pubkey", 400);
   if (!isValidPubkey(inputMint) || !isValidPubkey(outputMint)) {
     return errResp("inputMint and outputMint must be valid Solana pubkeys", 400);
   }
@@ -320,7 +322,7 @@ async function handleQuote(url: URL, env: Env): Promise<Response> {
 
   const [jupQuote, state, priceData] = await Promise.all([
     fetchJupiterQuoteBestFit({ inputMint, outputMint, amount: swapIn, slippageBps }),
-    lockState({ rpcUrls, whirlpool: wpAddress, tier, mintA, mintB, inIsA, inBps, outBps, quoteOnly: true }).catch(() => null),
+    lockState({ rpcUrls, whirlpool: wpAddress, tier, mintA, mintB, inIsA, inBps, outBps, user: quoteUser ?? undefined, quoteOnly: true }).catch(() => null),
     fetchLivePrices([inputMint, outputMint]),
   ]);
 
@@ -352,6 +354,13 @@ async function handleQuote(url: URL, env: Env): Promise<Response> {
     uniqueTickStarts.add(outLegRange.startLo);
     uniqueTickStarts.add(outLegRange.startHi);
   }
+  // Existing user positions can use different ranges from the shared rake.
+  for (const position of [posDiscovery.userIn, posDiscovery.userOut]) {
+    if (position) {
+      uniqueTickStarts.add(position.startLo);
+      uniqueTickStarts.add(position.startHi);
+    }
+  }
 
   let tickArraysToInit = uniqueTickStarts.size;
   if (wpSnap.exists && uniqueTickStarts.size > 0) {
@@ -367,6 +376,7 @@ async function handleQuote(url: URL, env: Env): Promise<Response> {
     outLockBps: outBps,
     poolExists: wpSnap.exists,
     tickArraysToInit, rakeReady: rakePositionsReady,
+    userReady: { in: Boolean(posDiscovery.userIn), out: Boolean(posDiscovery.userOut) },
   });
 
   const routeLabels = extractRouteLabels(jupQuote);
@@ -378,11 +388,17 @@ async function handleQuote(url: URL, env: Env): Promise<Response> {
   ].filter(Boolean);
   const payload: QuotePayload = {
     positionScan: state.directOnly ? "direct" : state.needsLock && wpSnap.exists ? "owner" : "none",
+    quoteUser,
+    userPositionsVerified: !state.needsLock || posDiscovery.userPositionsVerified,
+    userPositionRentLamports: breakdown.userPositionRentLamports.toString(),
+    sharedSetupRentLamports: setupRequired && state.directOnly ? null : breakdown.sharedSetupRentLamports.toString(),
+    userPositionCount: breakdown.userPositionCount,
+    sharedPositionCount: setupRequired && state.directOnly ? null : breakdown.sharedPositionCount,
     setupReason: !setupRequired ? undefined : state.directOnly
-      ? missing.join(" + ") + " lock unverified. Nothing signed."
+      ? missing.join(" + ") + " shared rake position unverified. No setup or swap signed."
       : !wpSnap.exists
-      ? "LP pool setup required · No swap or signature."
-      : missing.join(" + ") + " lock needs a new rake position. Nothing signed.",
+      ? "One-time shared LP pool setup required. No swap or signature."
+      : missing.join(" + ") + " has no eligible frozen shared rake position at the current tick. One-time shared setup required; no swap signed.",
     ok: true,
     source: "jupiter-v1",
     inputMint,

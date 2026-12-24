@@ -816,7 +816,7 @@ function directQuotePositions(accounts: Array<RpcAccountInfo | null>, whirlpool:
     return hit && toVaultPosMeta(hit, spacing);
   };
   return { rakeIn: needIn ? select(inIsA) : null, rakeOut: needOut ? select(!inIsA) : null,
-    userIn: null, userOut: null };
+    userIn: null, userOut: null, userPositionsVerified: false };
 }
 
 export async function discoverFrozenOrcaPositions(
@@ -860,22 +860,30 @@ export async function resolveRakeAndUserPositions(params: {
   needIn: boolean;
   needOut: boolean;
   minContextSlot?: number;
+  allowUnverifiedUser?: boolean;
 }): Promise<{
+  userPositionsVerified: boolean;
   rakeIn: VaultPosMeta | null;
   rakeOut: VaultPosMeta | null;
   userIn: VaultPosMeta | null;
   userOut: VaultPosMeta | null;
 }> {
   const { rpcUrls, user, whirlpool, tickCurrent, tickSpacing, needIn, needOut, inIsA, minContextSlot } = params;
+  let userPositionsVerified = Boolean(user);
   const [rakes, users] = await Promise.all([
     discoverFrozenOrcaPositions(rpcUrls, RAKE_VAULT_PDA, whirlpool, minContextSlot),
-    user ? discoverFrozenOrcaPositions(rpcUrls, user, whirlpool, minContextSlot) : [],
+    user ? discoverFrozenOrcaPositions(rpcUrls, user, whirlpool, minContextSlot).catch(error => {
+      if (!params.allowUnverifiedUser) throw error;
+      userPositionsVerified = false;
+      return [];
+    }) : [],
   ]);
   const select = (positions: FrozenOrcaPos[], isA: boolean) => {
     const hit = pickPosition(positions, tickCurrent, tickSpacing, isA);
     return hit && toVaultPosMeta(hit, tickSpacing);
   };
   return {
+    userPositionsVerified,
     rakeIn: needIn ? select(rakes, inIsA) : null,
     rakeOut: needOut ? select(rakes, !inIsA) : null,
     userIn: needIn ? select(users, inIsA) : null,
@@ -903,7 +911,7 @@ export async function lockState(params: {
   quoteOnly?: boolean;
 }) {
   const { rpcUrls, whirlpool, tier, mintA, mintB, inIsA, inBps, outBps, user } = params;
-  const directKeys = params.quoteOnly && !user && whirlpool === FLAGSHIP_WSOL_USDC.whirlpool && (inBps || outBps)
+  const directKeys = params.quoteOnly && whirlpool === FLAGSHIP_WSOL_USDC.whirlpool && (inBps || outBps)
     ? [FLAGSHIP_WSOL_USDC.rakeA, FLAGSHIP_WSOL_USDC.rakeB].flatMap(p => [p.posAta, p.pos]) : [];
   const { context, value: [pool, a, b, ...direct] } =
     await confirmedAccounts(rpcUrls, [whirlpool, mintA, mintB, ...directKeys]);
@@ -926,12 +934,13 @@ export async function lockState(params: {
     ? await resolveRakeAndUserPositions({
         rpcUrls, user, whirlpool, tickCurrent: wpSnap.tickCurrent!, tickSpacing: tier.tickSpacing,
         inIsA, needIn: inBps > 0, needOut: outBps > 0, minContextSlot: context.slot,
+        allowUnverifiedUser: params.quoteOnly === true,
       }).catch(error => {
         if (!directKeys.length) throw error;
         directOnly = true;
         return directQuotePositions(direct, whirlpool, wpSnap.tickCurrent!, tier.tickSpacing, inIsA, inBps > 0, outBps > 0);
       })
-    : { rakeIn: null, rakeOut: null, userIn: null, userOut: null };
+    : { rakeIn: null, rakeOut: null, userIn: null, userOut: null, userPositionsVerified: false };
   const rakePositionsReady = {
     in: inBps === 0 || Boolean(posDiscovery.rakeIn),
     out: outBps === 0 || Boolean(posDiscovery.rakeOut),

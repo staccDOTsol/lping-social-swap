@@ -1,4 +1,3 @@
-import { ORCA_FEE_AUTHORITY_12NQ } from "../../core/codec.ts";
 import { calcLockSplit } from "../../core/swap-lock.ts";
 import { RAKE_VAULT_PDA } from "../../core/swap-lock-v2.ts";
 import { V0_MAX_TX_BYTES } from "../../core/txv0.ts";
@@ -10,7 +9,10 @@ import { fmtUnits, parseUiAmount, shortAddr, type SwapLockHook } from "./useSwap
 export function tradeDisplay(swap: SwapLockHook) {
   const { quote, quoteError, quoteLoading, wallet, connecting, txModeLabel, txStatus, lastTxResult,
     inBps, outBps, outToken, executeSwapAndLock, refreshQuote } = swap;
-  const pending = lastTxResult?.signature ? null : lastTxResult;
+  const pending = lastTxResult?.signature || !lastTxResult
+    || lastTxResult.inputMint !== swap.inMint || lastTxResult.outputMint !== swap.outMint
+    || lastTxResult.breakdown?.grossIn !== parseUiAmount(swap.amountUi, swap.inToken.decimals).toString()
+    || lastTxResult.breakdown?.tier !== swap.tierId ? null : lastTxResult;
   const data = pending?.breakdown;
   const disclosure = pending?.disclosure;
   const lock = !!(inBps || outBps);
@@ -21,14 +23,18 @@ export function tradeDisplay(swap: SwapLockHook) {
   const wireLabel = `${previewOnly || pending?.isPreviewOnly ? "Preview · " : ""}${v0 ? "Tx v0" : "Tx v1"}`;
   const pool = pending?.whirlpool ?? quote?.whirlpool;
   const rakeVault = pending?.rakeVault ?? RAKE_VAULT_PDA;
-  const rent = disclosure?.estimatedRentLamports ?? quote?.estimatedRentLamports;
+  const rent = disclosure?.estimatedRentLamports ?? quote?.userPositionRentLamports;
   const rentSol = rent != null ? fmtUnits(String(rent), 9, 9) : lock ? "—" : "0";
+  const rentLabel = pending || quote?.userPositionsVerified ? "User LP rent" : "User LP rent (up to)";
+  const sharedRent = quote?.sharedSetupRentLamports;
+  const sharedSetupRentSol = !quote?.setupRequired ? null :
+    sharedRent == null ? "unverified" : fmtUnits(String(sharedRent), 9, 9) + " SOL";
   const fee = pending?.simulation?.fee;
   const feeSol = fee == null ? null : fmtUnits(String(fee), 9, 9);
   const rpcSol = lock ? fmtUnits(String(disclosure?.holosolLamports ?? "100000"), 9, 9) : "0";
   const signers = disclosure?.signerCount;
   const walletLabel = swap.previewWallet ? `Read only · ${shortAddr(swap.previewWallet)}` :
-    wallet ? shortAddr(wallet) : `Sample wallet · ${shortAddr(ORCA_FEE_AUTHORITY_12NQ)}`;
+    wallet ? shortAddr(wallet) : "Wallet not connected";
   const signerLabel = typeof signers === "number" && signers > 1
     ? `${walletLabel} + ${signers - 1} mint${signers === 2 ? "" : "s"}` : walletLabel;
   const net = data?.netUserOut ?? quote?.netUserOut;
@@ -55,7 +61,8 @@ export function tradeDisplay(swap: SwapLockHook) {
     (!checkingOutput && outBps > 0 && !outToken.decimals);
   const retry = !invalid && !!(setupReason || quoteError);
   const busy = txStatus === "building" || txStatus === "signing" || txStatus === "confirming";
-  const disabled = busy || connecting || quoteLoading || invalid || (!quote && !retry);
+  const needsWallet = !wallet && !swap.previewWallet;
+  const disabled = busy || connecting || quoteLoading || invalid || (!quote && !retry) || (needsWallet && !retry && !swap.walletAvailable);
   const cta = (() => {
     if (txStatus === "building") return "Checking swap…";
     if (txStatus === "signing") return "Wallet approval…";
@@ -66,14 +73,16 @@ export function tradeDisplay(swap: SwapLockHook) {
     if (setupReason) return "Recheck LP setup";
     if (quoteError) return "Retry quote";
     if (!quote) return "Check amount & pair";
+    if (needsWallet) return "Connect wallet";
     if (previewOnly) return lock ? "Preview swap & lock" : "Preview swap";
     return lock ? "Sign & lock" : "Swap (0% lock)";
   })();
   const onCta = () => {
     if (disabled) return;
     if (retry) refreshQuote();
+    else if (needsWallet) void swap.connect();
     else void executeSwapAndLock();
   };
-  return { pending, v0, wireBytes, wireMaxBytes, wireLabel, rentSol, feeSol, rpcSol, signerLabel,
+  return { pending, v0, wireBytes, wireMaxBytes, wireLabel, rentSol, rentLabel, sharedSetupRentSol, feeSol, rpcSol, signerLabel,
     pool, rakeVault, minOut, netOut, lockUsd, setupReason, previewOnly, busy, disabled, cta, onCta };
 }

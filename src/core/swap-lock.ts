@@ -67,6 +67,10 @@ export interface SwapLockQuoteBreakdown {
   outLock: LockSplit;
   netUserOut: bigint;
   estimatedRentLamports: bigint;
+  userPositionRentLamports: bigint;
+  sharedSetupRentLamports: bigint;
+  userPositionCount: number;
+  sharedPositionCount: number;
   positionCount: number;
   txVersion: 1;
 }
@@ -79,23 +83,27 @@ export function computeSwapLockBreakdown(params: {
   poolExists: boolean;
   tickArraysToInit: number;
   rakeReady?: { in: boolean; out: boolean };
+  userReady?: { in: boolean; out: boolean };
 }): SwapLockQuoteBreakdown {
   const inLock = calcLockSplit(params.grossIn, params.inLockBps);
   const swapIn = params.grossIn - inLock.total;
   const outLock = calcLockSplit(params.expectedSwapOut, params.outLockBps);
   const netUserOut = params.expectedSwapOut - outLock.total;
 
-  let positionCount = 0;
-  if (inLock.userSave > 0n) positionCount += 1;
-  if (inLock.rake331n > 0n && !params.rakeReady?.in) positionCount += 1;
-  if (outLock.userSave > 0n) positionCount += 1;
-  if (outLock.rake331n > 0n && !params.rakeReady?.out) positionCount += 1;
-
+  const userPositionCount =
+    Number(inLock.userSave > 0n && !params.userReady?.in) +
+    Number(outLock.userSave > 0n && !params.userReady?.out);
+  const sharedPositionCount =
+    Number(inLock.rake331n > 0n && !params.rakeReady?.in) +
+    Number(outLock.rake331n > 0n && !params.rakeReady?.out);
+  const positionCount = userPositionCount + sharedPositionCount;
   const perPosRent = RENT_POSITION_LAMPORTS + RENT_POS_MINT_ATA_LAMPORTS + RENT_LOCK_CONFIG_LAMPORTS;
-  const estimatedRentLamports =
-    BigInt(positionCount) * perPosRent +
+  const userPositionRentLamports = BigInt(userPositionCount) * perPosRent;
+  const sharedSetupRentLamports =
+    BigInt(sharedPositionCount) * perPosRent +
     BigInt(Math.max(0, params.tickArraysToInit)) * RENT_DYNAMIC_TA_LAMPORTS +
     (positionCount > 0 && !params.poolExists ? RENT_NEW_POOL_LAMPORTS : 0n);
+  const estimatedRentLamports = userPositionRentLamports + sharedSetupRentLamports;
 
   return {
     grossIn: params.grossIn,
@@ -105,6 +113,10 @@ export function computeSwapLockBreakdown(params: {
     outLock,
     netUserOut,
     estimatedRentLamports,
+    userPositionRentLamports,
+    sharedSetupRentLamports,
+    userPositionCount,
+    sharedPositionCount,
     positionCount,
     txVersion: 1,
   };

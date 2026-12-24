@@ -543,7 +543,8 @@ export default function JupApp() {
             <span className="jup-disc-item">Slip {slippageBps / 100}%</span>
             {trade.minOut && <span className="jup-disc-item">Min {trade.minOut} {outToken.symbol}</span>}
             <span className="jup-disc-item">Fee {trade.feeSol == null ? "at simulation" : trade.feeSol + " SOL"}</span>
-            <span className="jup-disc-item">Rent ~{trade.rentSol} SOL</span>
+            <span className="jup-disc-item">{trade.rentLabel} ~{trade.rentSol} SOL</span>
+            {trade.sharedSetupRentSol != null && <span className="jup-disc-item">One-time shared setup {trade.sharedSetupRentSol} · not a swap fee</span>}
             {!bothZero && <>
               <span className="jup-disc-item">+{trade.rpcSol} SOL RPC pool</span>
               <span className="jup-disc-item is-lime" title={pool}>

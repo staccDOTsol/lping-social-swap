@@ -142,6 +142,12 @@ export interface QuoteResult {
   source: string;
   setupRequired?: boolean;
   setupReason?: string;
+  quoteUser?: string | null;
+  userPositionsVerified?: boolean;
+  userPositionRentLamports?: string;
+  sharedSetupRentLamports?: string | null;
+  userPositionCount?: number;
+  sharedPositionCount?: number | null;
   inputMint: string;
   outputMint: string;
   grossIn: string;
@@ -617,7 +623,8 @@ export function useSwapLock(variant: Variant): SwapLockHook {
   const [lastError, setLastError] = useState<string | null>(null);
 
   // Ignore a late response for a different trade, wallet or disconnected session.
-  const tradeKey = JSON.stringify([wallet, inMint, outMint, amountUi, inBps, outBps, slippageBps, tierId, quoteNonce]);
+  const quoteUser = preview?.wallet ?? wallet ?? null;
+  const tradeKey = JSON.stringify([quoteUser, inMint, outMint, amountUi, inBps, outBps, slippageBps, tierId, quoteNonce]);
   const currentTrade = useRef(tradeKey);
   useLayoutEffect(() => {
     currentTrade.current = tradeKey;
@@ -830,6 +837,7 @@ export function useSwapLock(variant: Variant): SwapLockHook {
           slippageBps: String(slippageBps),
           tierId,
         });
+        if (quoteUser) qs.set("user", quoteUser);
         const res = await fetch(`/api/quote?${qs.toString()}`, {
           signal: AbortSignal.any([controller.signal, AbortSignal.timeout(25000)]),
           cache: "no-store",
@@ -840,7 +848,7 @@ export function useSwapLock(variant: Variant): SwapLockHook {
           setQuoteError(data.error || `Quote failed (${res.status})`);
           return;
         }
-        if (data.inputMint !== inMint || data.outputMint !== outMint || data.grossIn !== atomic.toString() ||
+        if ((data.quoteUser ?? null) !== quoteUser || data.inputMint !== inMint || data.outputMint !== outMint || data.grossIn !== atomic.toString() ||
             data.tier?.id !== tierId || data.inLock?.bps !== inBps || data.outLock?.bps !== outBps) {
           throw new Error("Quote changed · Refresh and retry.");
         }
@@ -857,7 +865,7 @@ export function useSwapLock(variant: Variant): SwapLockHook {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [missing, mintError, amountUi, inMint, outMint, inToken.decimals, outToken.decimals, inBps, outBps, slippageBps, tierId, quoteNonce]);
+  }, [missing, mintError, amountUi, inMint, outMint, inToken.decimals, outToken.decimals, inBps, outBps, slippageBps, tierId, quoteNonce, quoteUser]);
 
   const connect = useCallback(async () => {
     setWalletError(null);
@@ -932,6 +940,10 @@ export function useSwapLock(variant: Variant): SwapLockHook {
 
   const executeSwapAndLock = useCallback(async () => {
     if (!quote || quote.setupRequired || quoteLoading || quoteError || connecting) return;
+    if (!quoteUser || (quote.quoteUser ?? null) !== quoteUser) {
+      setLastError("Connect a wallet or open an explicit read-only wallet preview, then refresh the quote.");
+      return;
+    }
     setLastError(null);
     setWalletError(null);
     setLastTxResult(null);
@@ -950,7 +962,7 @@ export function useSwapLock(variant: Variant): SwapLockHook {
         [kpInUserPosMint, kpOutUserPosMint].map((kp) => [kp.publicKey.toBase58(), kp]),
       );
 
-      const userPubkey = preview?.wallet ?? wallet ?? ORCA_FEE_AUTHORITY_12NQ;
+      const userPubkey = quoteUser;
       const stdWallet = activeStandardWalletRef.current;
       const injected = activeInjectedRef.current;
       const caps = detectTxMode(wallet, stdWallet, injected);
@@ -1166,6 +1178,7 @@ export function useSwapLock(variant: Variant): SwapLockHook {
       const confirmed = await sendAndConfirmBase64(encodeBase64(signed.serialize()));
       await postConfirmRecord(confirmed.sig, confirmed.slot);
     } catch (e) {
+      if (currentTrade.current !== tradeKey) return;
       setLastTxResult(null);
       setLastError(e instanceof Error ? e.message : "Transaction build failed");
       setTxStatus("error");
@@ -1184,6 +1197,7 @@ export function useSwapLock(variant: Variant): SwapLockHook {
     tierId,
     variant,
     tradeKey,
+    quoteUser,
     fetchState,
   ]);
 

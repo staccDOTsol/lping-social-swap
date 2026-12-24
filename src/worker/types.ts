@@ -138,6 +138,12 @@ export interface WhirlpoolSnapshot {
 
 export interface QuotePayload {
   positionScan: "direct" | "owner" | "none";
+  quoteUser: string | null;
+  userPositionsVerified: boolean;
+  userPositionRentLamports: string;
+  sharedSetupRentLamports: string | null;
+  userPositionCount: number;
+  sharedPositionCount: number | null;
   setupReason?: string;
   snapshotSlot: number;
   setupRequired: boolean;

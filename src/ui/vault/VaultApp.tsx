@@ -570,7 +570,8 @@ export default function VaultApp() {
                 </div>
               )}
               <div className="vault-disclosure-row">
-                <span>LP rent ~{trade.rentSol} SOL</span>
+                <span>{trade.rentLabel} ~{trade.rentSol} SOL</span>
+                {trade.sharedSetupRentSol != null && <span>One-time shared setup {trade.sharedSetupRentSol} · not a swap fee</span>}
                 <span>{trade.feeSol == null ? "Fee at simulation" : `Fee ${trade.feeSol} SOL`}</span>
               </div>
             </div>
