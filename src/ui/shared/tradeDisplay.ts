@@ -59,10 +59,10 @@ export function tradeDisplay(swap: SwapLockHook) {
     (!checkingInput && (parseUiAmount(swap.amountUi, swap.inToken.decimals) <= 0n ||
       (inBps > 0 && !swap.inToken.decimals))) ||
     (!checkingOutput && outBps > 0 && !outToken.decimals);
-  const retry = !invalid && !!(setupReason || quoteError);
+  const retry = !invalid && !!quoteError;
   const busy = txStatus === "building" || txStatus === "signing" || txStatus === "confirming";
   const needsWallet = !wallet && !swap.previewWallet;
-  const disabled = busy || connecting || quoteLoading || invalid || (!quote && !retry) || (needsWallet && !retry && !swap.walletAvailable);
+  const disabled = busy || connecting || quoteLoading || invalid || !!setupReason || (!quote && !retry) || (needsWallet && !retry && !swap.walletAvailable);
   const cta = (() => {
     if (txStatus === "building") return "Checking swap…";
     if (txStatus === "signing") return "Wallet approval…";
@@ -70,7 +70,7 @@ export function tradeDisplay(swap: SwapLockHook) {
     if (connecting) return "Connecting…";
     if (quoteLoading) return "Quoting…";
     if (invalid) return "Check swap settings";
-    if (setupReason) return "Recheck LP setup";
+    if (setupReason) return "Protocol LP unavailable · checking";
     if (quoteError) return "Retry quote";
     if (!quote) return "Check amount & pair";
     if (needsWallet) return "Connect wallet";

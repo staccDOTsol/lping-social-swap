@@ -265,9 +265,9 @@ test("build endpoint withholds missing B, adopts a later replacement, and reject
   const missing = await request();
   assert.equal(missing.status, 409);
   assert.equal(missing.json.error, "RAKE_SETUP_REQUIRED");
-  assert.equal(missing.json.setupPlan[0].tickUpper, -28672);
-  assert.equal(missing.json.setupPlan[0].seedDecimals, 6);
-  assert.ok(missing.json.setupPlan[0].templateOnly);
+  assert.equal(missing.json.userSetupRequired, false);
+  assert.equal(missing.json.setupOwner, RAKE_VAULT_PDA);
+  assert.ok(!missing.json.setupPlan);
   available = true;
   const ready = await request();
   assert.equal(ready.status, 200);

@@ -459,7 +459,7 @@ export default function ArenaApp() {
               </button>
               {trade.minOut && <strong>Min {trade.minOut} {outToken.symbol}</strong>}
               <span>{trade.rentLabel} ~{trade.rentSol} SOL</span>
-                {trade.sharedSetupRentSol != null && <span>One-time shared setup {trade.sharedSetupRentSol} · not a swap fee</span>}
+                {trade.sharedSetupRentSol != null && <span>Protocol setup {trade.sharedSetupRentSol} · not charged to you</span>}
               <span>{trade.feeSol == null ? "Fee at simulation" : `Fee ${trade.feeSol} SOL`}</span>
               {!allZero && (
                 <>

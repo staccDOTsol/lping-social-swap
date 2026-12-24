@@ -75,14 +75,10 @@ async function build(label, user, reverse, inBps = 45, outBps = 0) {
     assert.equal(status, 409);
     assert.equal(j.error, "RAKE_SETUP_REQUIRED");
     assert.ok(!j.wireBase64 && !j.v1WireBase64 && !j.v0WireBase64 && !j.txs && !j.v0Txs);
-    assert.ok(j.setupPlan.length > 0);
-    for (const p of j.setupPlan) {
-      assert.ok(p.side === "A" ? p.tickLower > j.tickCurrent : p.tickUpper < j.tickCurrent);
-      assert.ok(p.templateOnly && p.permanent && p.tag === 2);
-      assert.equal(p.instruction.keys.length, 30);
-      assert.equal(p.instruction.keys[20].address, RAKE_VAULT_PDA);
-      assert.equal(j.rakePositionsReady[p.leg], false);
-    }
+    assert.equal(j.userSetupRequired, false);
+    assert.equal(j.setupOwner, RAKE_VAULT_PDA);
+    assert.ok(!j.setupPlan);
+
   } else {
     assert.equal(status, 200);
     assert.equal(j.txs.length, 1);
@@ -160,49 +156,11 @@ async function verify() {
   if (j.ok) {
     await checkReady("existingB", b);
   } else {
-    const p = j.setupPlan[0];
-    assert.equal(p.side, "B");
-    const setup = { ...p.instruction, data: Buffer.from(p.instruction.dataBase64, "base64") };
-    const k = setup.keys.map(a => a.address);
-    const { value: { blockhash } } = await rpcRequest(DEFAULT_RPC_FALLBACKS, "getLatestBlockhash", [{ commitment: "confirmed" }]);
-    const compile = ixs => compileUnsignedTransactionV1(body.user, blockhash, ixs, {
-      computeUnitLimit: 1_400_000, priorityFeeLamports: 10000n, loadedAccountsDataSizeLimit: 67108864,
-    }).wireBase64;
-    assert.equal(setup.data.length, 44);
-    assert.equal(setup.data[0], 2);
-    assert.equal(setup.data.readBigUInt64LE(2), BigInt(p.seedRaw));
-    assert.deepEqual(addresses(RAKE_VAULT_PDA, k[26]), k.slice(27));
-    report.B.setup = p;
-    const accts = k.slice(26);
-    const setupPost = await simulate("setupOnly", compile([setup]), accts);
-    report.setupOnly.newPositionLamports = setupPost.reduce((s, a) => s + a.lamports, 0);
-    report.setupOnly.rake = inspect(RAKE_VAULT_PDA, k[26], setupPost.slice(1), p);
-
-    // Mainnet simulation never persists the new NFT. To test Tag 3, place
-    // Tag 2 first in the same simulation. Neither wire is returned by the API.
-    const grossIn = BigInt(body.amount), amount = grossIn - calcLockSplit(grossIn, body.inBps).total;
-    const q = await fetchJupiterQuoteBestFit({ ...body, amount });
-    const ixs = await fetchJupiterSwapInstructions(q, body.user);
-    const { tickLower, tickUpper, startLo, startHi } = p;
-    const rakePos = { tickLower, tickUpper, startLo, startHi, taLo: k[24], taHi: k[25], posMint: k[26], pos: k[27], posAta: k[28] };
-    const userPosMint = randomPlaceholderPubkey(3);
-    const swap = buildSwapAndLockV2Instruction({
-      user: body.user, inMint: F.mintB, outMint: F.mintA, inTokenProgram: TOKEN_PROGRAM_ID, outTokenProgram: TOKEN_PROGRAM_ID,
-      inLockBps: body.inBps, outLockBps: body.outBps, grossIn, minOut: BigInt(q.otherAmountThreshold),
-      swapInstructions: [jupIxToRaw(ixs.swapInstruction)], tier: DEFAULT_TIER, vaultA: k[10], vaultB: k[11],
-      inLeg: { tickLower, tickUpper, startLo, startHi, userPosMint, reuseUserPos: false, rakePos },
-    });
-    const instructions = [setup, ...ixs.setupInstructions.map(jupIxToRaw), swap.instruction, makeHolosolRidealongIx(body.user),
-      ...(ixs.cleanupInstruction ? [jupIxToRaw(ixs.cleanupInstruction)] : [])];
-    const post = await simulate("setupThenLock", compile(instructions), [...k.slice(27), ...addresses(body.user, userPosMint)]);
-    // Logs can be truncated. Verify effects on BOTH positions directly.
-    report.setupThenLock.rake = inspect(RAKE_VAULT_PDA, k[26], post, p);
-    report.setupThenLock.user = inspect(body.user, userPosMint, post.slice(3), p);
-    assert.ok(liquidity(post[0]) > liquidity(setupPost[1]));
-    const after = await confirmedAccounts(DEFAULT_RPC_FALLBACKS, accts, report.setupThenLock.slot);
-    assert.ok(after.value.every(a => a === null));
-    report.setupThenLock.stillAbsentAtSlot = after.context.slot;
+    report.B.protocolSetupUnavailable = true;
+    assert.equal(j.userSetupRequired, false);
+    assert.ok(!j.setupPlan);
   }
+
   const a = await build("A", ORCA_FEE_AUTHORITY_12NQ, false);
   assert.ok(a.j.ok, "A no longer available, check current pool tick");
   await checkReady("existingA", a);
@@ -210,9 +168,9 @@ async function verify() {
   assert.equal(original.j.setupRequired, j.setupRequired);
   const dual = await build("dual", ORCA_FEE_AUTHORITY_12NQ, false, 45, 45);
   if (j.setupRequired) {
-    assert.equal(dual.j.setupPlan.length, 1);
-    assert.equal(dual.j.setupPlan[0].leg, "out");
-    assert.equal(dual.j.setupPlan[0].side, "B");
+    assert.equal(dual.j.userSetupRequired, false);
+    assert.equal(dual.j.rakePositionsReady.out, false);
+    assert.ok(!dual.j.setupPlan);
   }
   report.verified = true;
 }

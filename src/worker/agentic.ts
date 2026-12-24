@@ -73,7 +73,7 @@ export function renderLlmsTxt(variant: Variant, full = false): string {
 - \`GET ${o}/health\` — service status & verified constants
 - \`GET ${o}/api/state\` — live Jupiter v3 prices, 12Nq stats/tiers, shared \`SavingsHub\` totals/leaderboard/recentLocks, aggregate \`rpcPool\` stats (zero secret token leaks)
 - \`GET ${o}/api/quote?inputMint=...&outputMint=...&amount=...&inBps=45&outBps=45&slippageBps=50&tierId=...\` — live Jupiter v1 quote + Orca lock math & tick ranges
-- \`POST ${o}/api/build-tx\` — builds Tag 3 \`swap_and_lock_v2\` only if the requested locks are ready (otherwise HTTP 409 with unsigned Tag 2 plan and no swap), returns strict primary \`0x81\` \`v1WireBase64\`, \`v0WireBase64\`+ALT, \`txs[]\`, \`v0Txs[]\`, disclosure incl. Holosol ridealong (\`100000\` lamports = \`0.0001 SOL\` on locking swaps, \`0\` on \`0/0\`)
+- \`POST ${o}/api/build-tx\` — builds Tag 3 \`swap_and_lock_v2\` only if the requested locks are ready (otherwise HTTP 409 with protocol-only shared setup status and no swap), returns strict primary \`0x81\` \`v1WireBase64\`, \`v0WireBase64\`+ALT, \`txs[]\`, \`v0Txs[]\`, disclosure incl. Holosol ridealong (\`100000\` lamports = \`0.0001 SOL\` on locking swaps, \`0\` on \`0/0\`)
 - \`POST ${o}/api/record-lock\` — verifies confirmed mainnet Tag 1/3 tx (\`meta.err === null\`, non-zero lock, closed wSOL ATA safe via \`OrcaCommon(V2)\`) and stores receipt in shared \`SavingsHub\`
 - \`POST ${o}/api/holosol-claim\` — proxies \`${HOLOSOL_CLAIM_URL}\` (\`{"chain":"solana","txSig":"..."}\`), validates \`https://holosol.xyz/s/<token>\` origin, pools deduped credits inside shared \`SavingsHub\` (zero secret leakage in response)
 - \`POST ${o}/api/rpc\` — Origin-allowlisted, rate-limited Solana JSON-RPC proxy (incl. \`simulateTransaction\` & \`sendTransaction\`, routed through funded Holosol pool -> \`X-Holosol-Trial: 1\` -> public RPC failover)
@@ -181,7 +181,7 @@ export function buildAgentCard(variant: Variant) {
       {
         id: "lping_build_tx",
         name: "Build Multimodal Swap-Lock Transaction",
-        description: "Build unsigned atomic TransactionV1 (0x81) primary + TransactionV0 (0x80)+ALT fallback (Tag 3 swap_and_lock_v2). Missing pool or rake returns an unsigned Tag 2 plan without a swap.",
+        description: "Build unsigned atomic TransactionV1 (0x81) primary + TransactionV0 (0x80)+ALT fallback (Tag 3 swap_and_lock_v2). Missing pool or rake returns protocol-only shared setup status without a swap.",
         tags: ["solana", "transaction-v1", "transaction-v0", "alt", "swap"],
       },
       {
@@ -225,7 +225,7 @@ export const MCP_TOOLS = [
   },
   {
     name: "lping_build_tx",
-    description: "Build unsigned Tag 3 swap_and_lock_v2 when ready, or an unsigned Tag 2 plan without a swap. Ready builds include strict primary 0x81 v1WireBase64, v0WireBase64+ALT, txs[], v0Txs[], and truthful disclosure.",
+    description: "Build unsigned Tag 3 swap_and_lock_v2 when ready, or protocol-only setup status without a swap. Ready builds include strict primary 0x81 v1WireBase64, v0WireBase64+ALT, txs[], v0Txs[], and truthful disclosure.",
     inputSchema: {
       type: "object",
       required: ["user", "inputMint", "outputMint", "amount"],
@@ -333,9 +333,9 @@ export function buildOpenApi(variant: Variant) {
       },
       "/api/build-tx": {
         post: {
-          summary: "Build unsigned Tag 3 swap_and_lock_v2 or return a separate unsigned Tag 2 plan",
+          summary: "Build unsigned Tag 3 swap_and_lock_v2 or return protocol-only setup status",
           requestBody: { required: true, content: { "application/json": { schema: { type: "object" } } } },
-          responses: { "200": { description: "One unsigned Tag 3 swap in v1 and v0 encodings" }, "400": { description: "Invalid parameters" }, "409": { description: "Missing rake (unsigned setupPlan) or tick moved, no swap" }, "503": { description: "Unable to verify the live pool or positions" } },
+          responses: { "200": { description: "One unsigned Tag 3 swap in v1 and v0 encodings" }, "400": { description: "Invalid parameters" }, "409": { description: "Missing protocol rake or tick moved, no user setup or swap" }, "503": { description: "Unable to verify the live pool or positions" } },
         },
       },
       "/api/record-lock": {

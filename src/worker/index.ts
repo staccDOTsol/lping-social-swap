@@ -11,7 +11,6 @@ import {
   decodeBase58,
   orderWhirlpoolMints,
   shortAddr,
-  sqrtPriceX64FromPrice,
   tickArrayPda,
   tickFromPriceBPerAAtomic,
   whirlpoolPda,
@@ -29,7 +28,6 @@ import {
 import {
   RAKE_VAULT_PDA,
   STATIC_ALT_ADDRESS,
-  buildInitVaultPosInstruction,
   buildSwapAndLockV2Instruction,
 } from "../core/swap-lock-v2.ts";
 import {
@@ -394,11 +392,13 @@ async function handleQuote(url: URL, env: Env): Promise<Response> {
     sharedSetupRentLamports: setupRequired && state.directOnly ? null : breakdown.sharedSetupRentLamports.toString(),
     userPositionCount: breakdown.userPositionCount,
     sharedPositionCount: setupRequired && state.directOnly ? null : breakdown.sharedPositionCount,
+    setupPayer: RAKE_RECIPIENT_331N,
+    userSetupRequired: false,
     setupReason: !setupRequired ? undefined : state.directOnly
-      ? missing.join(" + ") + " shared rake position unverified. No setup or swap signed."
+      ? missing.join(" + ") + " protocol shared position unverified. No user setup or signature; checking live eligibility."
       : !wpSnap.exists
-      ? "One-time shared LP pool setup required. No swap or signature."
-      : missing.join(" + ") + " has no eligible frozen shared rake position at the current tick. One-time shared setup required; no swap signed.",
+      ? "Protocol shared pool unavailable. No user setup or signature."
+      : missing.join(" + ") + " protocol shared position unavailable at the current tick. No user setup or signature.",
     ok: true,
     source: "jupiter-v1",
     inputMint,
@@ -430,7 +430,7 @@ async function handleQuote(url: URL, env: Env): Promise<Response> {
     tickCurrent, snapshotSlot, setupRequired, rakePositionsReady,
     inRange: inLegRange ? { tickLower: inLegRange.tickLower, tickUpper: inLegRange.tickUpper } : null,
     outRange: outLegRange ? { tickLower: outLegRange.tickLower, tickUpper: outLegRange.tickUpper } : null,
-    estimatedRentLamports: breakdown.estimatedRentLamports.toString(),
+    estimatedRentLamports: breakdown.userPositionRentLamports.toString(),
     positionCount: breakdown.positionCount,
     estimatedTxBytes: estimateTxBytes(inBps, outBps, wpSnap.exists, jupQuote.routePlan?.length ?? 1),
     txVersion: 1,
@@ -534,8 +534,6 @@ async function handleBuildTx(req: Request, env: Env, ctx?: ExecutionContext): Pr
   let vaultBEph: string | undefined;
   let freshInUserPosMint: string;
   let freshOutUserPosMint: string;
-  let setupRakePosMintIn: string;
-  let setupRakePosMintOut: string;
   try {
     grossIn = parsePositiveAtomic(body.amount);
     inBps = parseBps(body.inBps, Number(env.DEFAULT_IN_BPS || DEFAULT_IN_LOCK_BPS), "inBps");
@@ -549,9 +547,7 @@ async function handleBuildTx(req: Request, env: Env, ctx?: ExecutionContext): Pr
     vaultAEph = body.ephemeral?.vaultA !== undefined ? pickEphemeralStrict(body.ephemeral.vaultA, 1, "vaultA") : undefined;
     vaultBEph = body.ephemeral?.vaultB !== undefined ? pickEphemeralStrict(body.ephemeral.vaultB, 2, "vaultB") : undefined;
     freshInUserPosMint = pickEphemeralStrict(body.ephemeral?.inUserPosMint, 3, "inUserPosMint");
-    setupRakePosMintIn = pickEphemeralStrict(body.ephemeral?.inRakePosMint, 4, "inRakePosMint");
     freshOutUserPosMint = pickEphemeralStrict(body.ephemeral?.outUserPosMint, 5, "outUserPosMint");
-    setupRakePosMintOut = pickEphemeralStrict(body.ephemeral?.outRakePosMint, 6, "outRakePosMint");
   } catch (e) {
     return errResp(e instanceof Error ? e.message : "invalid parameters", 400);
   }
@@ -604,53 +600,19 @@ async function handleBuildTx(req: Request, env: Env, ctx?: ExecutionContext): Pr
 
   const tooSmall = "Output too small for the requested lock split";
   if (state.setupRequired) {
-    // Tag 2 has its own payer, seed, mint signer and rent. Never expose a
-    // Tag 3 transaction until a fresh scan finds its actual frozen NFT.
-    let tick = wpSnap.tickCurrent;
-    let sqrtPrice = BigInt(wpSnap.sqrtPriceX64 ?? "0");
-    if (!wpSnap.exists || outBps) {
-      const quote = await fetchJupiterQuoteBestFit({ inputMint, outputMint, amount: swapIn, slippageBps });
-      if (outBps && !calcLockSplit(BigInt(quote.otherAmountThreshold), outBps).rake331n) return errResp(tooSmall, 400);
-      if (!wpSnap.exists) {
-        const price = impliedPriceBPerAAtomic(swapIn, BigInt(quote.outAmount), inIsA);
-        tick = tickFromPriceBPerAAtomic(price);
-        sqrtPrice = sqrtPriceX64FromPrice(price);
-      }
-    }
-    const setupPlan = [];
-    for (const [leg, ready, legIsA, posMint] of [
-      ["in", rakePositionsReady.in, inIsA, setupRakePosMintIn],
-      ["out", rakePositionsReady.out, !inIsA, setupRakePosMintOut],
-    ] as const) {
-      if (ready) continue;
-      let range;
-      try { range = rakeRange(tick!, tier.tickSpacing, legIsA); }
-      catch { return errResp("No buffered single-sided range at this tick", 409); }
-      const createPool: boolean = !wpSnap.exists && setupPlan.length === 0;
-      const setup = buildInitVaultPosInstruction({
-        user, tier, mintA, mintB, tokenProgramA: tpA, tokenProgramB: tpB, vaultA, vaultB,
-        poolExists: !createPool, legIsA, seedAmount: 100n, ...range, posMint, initialSqrtPriceX64: sqrtPrice,
-      });
-      const { programId, data, keys } = setup.instruction;
-      setupPlan.push({
-        leg, side: legIsA ? "A" : "B", tag: 2, createPool, ...range, programId,
-        seedMint: legIsA ? mintA : mintB, seedRaw: "100", seedSourceAta: keys[23].address,
-        seedDecimals: leg === "in" ? inDec : outDec,
-        permanent: true, payer: user, mintParameter: leg + "RakePosMint",
-        requiredEphemeralSigners: setup.requiredEphemeralSigners,
-        templateOnly: !body.ephemeral?.[leg === "in" ? "inRakePosMint" : "outRakePosMint"] ||
-          (!wpSnap.exists && (!vaultAEph || !vaultBEph)),
-        instruction: { programId, keys, dataBase64: encodeBase64(data) },
-      });
-    }
+    // A shared permanent rake position belongs to the protocol, not the
+    // swapper. Never ask a connected user to sign or fund its provisioning.
     return jsonResp({
       ok: false, error: "RAKE_SETUP_REQUIRED", setupRequired: true,
-      detail: "LP setup required · " + (wpSnap.exists ? "no eligible frozen rake position" : "new pool") +
-        " · " + setupPlan.map(p => p.side).join(" + ") + " · no swap built",
+      detail: wpSnap.exists
+        ? "Protocol shared rake position unavailable at the current tick. No user setup, swap, or signature."
+        : "Protocol shared pool unavailable. No user setup, swap, or signature.",
+      setupPayer: RAKE_RECIPIENT_331N,
+      userSetupRequired: false, setupOwner: RAKE_VAULT_PDA,
       whirlpool: wpAddress, poolExists: wpSnap.exists, rakeVault: RAKE_VAULT_PDA,
       inputMint, outputMint, tierId: tier.id, rakePositionsReady,
       snapshotSlot: state.snapshotSlot, tickCurrent: wpSnap.tickCurrent ?? null, tickSpacing: tier.tickSpacing,
-      setupPlan, setupTick: tick, rebuildAfterConfirmation: true, simulated: false,
+      rebuildAfterConfirmation: true, simulated: false,
     }, 409);
   }
 

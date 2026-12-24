@@ -145,6 +145,8 @@ export interface QuotePayload {
   userPositionCount: number;
   sharedPositionCount: number | null;
   setupReason?: string;
+  setupPayer: string;
+  userSetupRequired: false;
   snapshotSlot: number;
   setupRequired: boolean;
   rakePositionsReady: { in: boolean; out: boolean };

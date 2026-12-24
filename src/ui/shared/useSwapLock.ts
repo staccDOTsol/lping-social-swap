@@ -867,6 +867,20 @@ export function useSwapLock(variant: Variant): SwapLockHook {
     };
   }, [missing, mintError, amountUi, inMint, outMint, inToken.decimals, outToken.decimals, inBps, outBps, slippageBps, tierId, quoteNonce, quoteUser]);
 
+  // Shared protocol provisioning is never a user transaction. Re-read live
+  // eligibility in the background when the tab is visible, after the prior
+  // quote completes, rather than turning a missing shared position into a
+  // user-facing setup/retry loop.
+  useEffect(() => {
+    if (!quote?.setupRequired || quoteLoading || txStatus === "building" || txStatus === "signing" || txStatus === "confirming") return;
+    const timer = window.setTimeout(() => {
+      if (!document.hidden) setQuoteNonce(n => n + 1);
+    }, 30_000);
+    const onVisible = () => { if (!document.hidden) setQuoteNonce(n => n + 1); };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => { window.clearTimeout(timer); document.removeEventListener("visibilitychange", onVisible); };
+  }, [quote, quoteLoading, txStatus]);
+
   const connect = useCallback(async () => {
     setWalletError(null);
     if (preview || connecting) return;
