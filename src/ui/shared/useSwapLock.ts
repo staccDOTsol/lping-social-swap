@@ -25,6 +25,7 @@ import {
   shortAddr,
 } from "../../core/codec.ts";
 import { V1_MAX_TX_BYTES } from "../../core/txv1.ts";
+import { completeApprovedCosignV1 } from "./cosignV1.ts";
 import { readSimulation, selectSwapWire, type SimulationValue } from "./swapPreflight.ts";
 
 export {
@@ -1069,6 +1070,27 @@ export function useSwapLock(variant: Variant): SwapLockHook {
       if (entry.format === "v1") {
         const sigCount = raw[1];
         const messageEnd = raw.length - sigCount * 64;
+        // A Swig authority wraps the message before signing. Position-mint secrets stay
+        // in this browser and sign that exact final message, never a stale inner message.
+        const coSign = stdWallet?.features?.["swig:signForCosignV1"] as
+          | { signForCosignV1?: (input: { transaction: Uint8Array; account: unknown }) => Promise<{ signedTransaction: Uint8Array }> }
+          | undefined;
+        if (sigCount > 1 && coSign?.signForCosignV1) {
+          const account = assertConnected();
+          if (!account) throw new Error("Reconnect your Savings Wallet.");
+          const expectedEphemeral = new Set(Array.from({length: sigCount - 1}, (_, i) =>
+            encodeBase58(raw.subarray(42 + (i + 1) * 32, 74 + (i + 1) * 32))));
+          if ([...expectedEphemeral].some(pk => !signerKeypairs.has(pk))) throw new Error("Unknown position signer.");
+          setTxStatus("signing");
+          const reply = await coSign.signForCosignV1({ transaction: raw.slice(), account });
+          assertConnected();
+          const outer = await completeApprovedCosignV1(reply.signedTransaction, expectedEphemeral, signerKeypairs, signMessageEd25519);
+          assertConnected();
+          setTxStatus("confirming");
+          const confirmed = await sendAndConfirmBase64(encodeBase64(outer));
+          await postConfirmRecord(confirmed.sig, confirmed.slot);
+          return;
+        }
         for (let i = 1; i < sigCount; i++) {
           const start = 42 + i * 32;
           const kp = signerKeypairs.get(encodeBase58(raw.subarray(start, start + 32)))!;
