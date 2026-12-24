@@ -97,6 +97,19 @@ export const FLAGSHIP_WSOL_USDC = {
     taLo: "6jG3oxJ9hoLdfs2Q3rZZebWYYqTvKyHkxpLKEua5nU1K",
     taHi: "EL2sGKqeXAuB2pxLuxxU3EYHqNRwBMSA9Xkd3jJ8u88P",
   } satisfies VaultPosMeta,
+  // Protocol-funded, finalized slot 485429984. Keep older frozen B as well:
+  // any position is a candidate only after its current owner/range is decoded.
+  rakeBReplacement: {
+    posMint: "5qGb1XgWmErci9yHS5ekSqtEoL9n2ANtNqn96267Nfzi",
+    pos: "8aWMPanAWkZGL6DTq5PeZvHFJz5vPFnChxvsmvcCrw9p",
+    posAta: "2zqg55AYiQeXHFM7GDdBhGicx7Tiuq7p4mfmyKsSM1df",
+    tickLower: -443520,
+    tickUpper: -28672,
+    startLo: -450560,
+    startHi: -33792,
+    taLo: "6jG3oxJ9hoLdfs2Q3rZZebWYYqTvKyHkxpLKEua5nU1K",
+    taHi: "EL2sGKqeXAuB2pxLuxxU3EYHqNRwBMSA9Xkd3jJ8u88P",
+  } satisfies VaultPosMeta,
 } as const;
 
 class Writer {

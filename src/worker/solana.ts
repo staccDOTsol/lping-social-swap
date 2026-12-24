@@ -803,13 +803,12 @@ function verifiedPosition(c: PositionKey, info: RpcAccountInfo | null, whirlpool
 function directQuotePositions(accounts: Array<RpcAccountInfo | null>, whirlpool: string,
   tick: number, spacing: number, inIsA: boolean, needIn: boolean, needOut: boolean) {
   const found: FrozenOrcaPos[] = [];
-  for (const [i, ref] of [FLAGSHIP_WSOL_USDC.rakeA, FLAGSHIP_WSOL_USDC.rakeB].entries()) {
+  for (const [i, ref] of [FLAGSHIP_WSOL_USDC.rakeA, FLAGSHIP_WSOL_USDC.rakeB, FLAGSHIP_WSOL_USDC.rakeBReplacement].entries()) {
     const ata = accounts[i * 2];
     const candidate = ata && frozenCandidate(RAKE_VAULT_PDA, ref.posAta, ata);
-    if (!candidate || candidate.pos !== ref.pos) throw new Error("Unverified position owner");
+    if (!candidate || candidate.pos !== ref.pos) continue;
     const hit = verifiedPosition(candidate, accounts[i * 2 + 1], whirlpool);
-    if (!hit) throw new Error("Unverified position account");
-    found.push(hit);
+    if (hit) found.push(hit);
   }
   const select = (isA: boolean) => {
     const hit = pickPosition(found, tick, spacing, isA);
@@ -912,7 +911,7 @@ export async function lockState(params: {
 }) {
   const { rpcUrls, whirlpool, tier, mintA, mintB, inIsA, inBps, outBps, user } = params;
   const directKeys = params.quoteOnly && whirlpool === FLAGSHIP_WSOL_USDC.whirlpool && (inBps || outBps)
-    ? [FLAGSHIP_WSOL_USDC.rakeA, FLAGSHIP_WSOL_USDC.rakeB].flatMap(p => [p.posAta, p.pos]) : [];
+    ? [FLAGSHIP_WSOL_USDC.rakeA, FLAGSHIP_WSOL_USDC.rakeB, FLAGSHIP_WSOL_USDC.rakeBReplacement].flatMap(p => [p.posAta, p.pos]) : [];
   const { context, value: [pool, a, b, ...direct] } =
     await confirmedAccounts(rpcUrls, [whirlpool, mintA, mintB, ...directKeys]);
   const tokenA = decodeMint(a, mintA);
