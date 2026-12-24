@@ -363,8 +363,9 @@ async function handleQuote(url: URL, env: Env): Promise<Response> {
   let tickArraysToInit = uniqueTickStarts.size;
   if (wpSnap.exists && uniqueTickStarts.size > 0) {
     const taAddrs = [...uniqueTickStarts].map((s) => tickArrayPda(wpAddress, s));
-    const { value: taInfos } = await confirmedAccounts(rpcUrls, taAddrs, snapshotSlot);
-    tickArraysToInit = taInfos.filter((a) => !a || a.owner !== ORCA_WHIRLPOOL_PROGRAM_ID).length;
+    const tickSnapshot = await confirmedAccounts(rpcUrls, taAddrs, snapshotSlot).catch(() => null);
+    if (!tickSnapshot) return errResp("Unable to verify live tick arrays. Refresh the quote.", 503);
+    tickArraysToInit = tickSnapshot.value.filter((a) => !a || a.owner !== ORCA_WHIRLPOOL_PROGRAM_ID).length;
   }
 
   const breakdown = computeSwapLockBreakdown({
